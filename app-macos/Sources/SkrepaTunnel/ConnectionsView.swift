@@ -31,7 +31,7 @@ struct ConnectionsView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Если сайт не открывается — выбери «Напрямую», обнови его в браузере и нажми «+ В VPN» рядом с его доменом.")
+                Text("Если сайт или сервер не открывается — выбери «Напрямую», повтори попытку и нажми «+ В VPN» рядом с доменом или IP.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -121,8 +121,31 @@ struct ConnectionsView: View {
 
     private func connectionRow(_ conn: ClashConnection) -> some View {
         let host = conn.metadata.host
-        let suggested = host.isEmpty ? "" : Formatters.suggestedRootDomain(host)
-        let alreadyInVpn = !suggested.isEmpty && state.rules.vpnDomainSuffixes.contains(suggested)
+        let rawTarget: String
+        let buttonLabel: String
+        let alreadyInVpn: Bool
+
+        if !host.isEmpty {
+            if let cidr = Formatters.normalizeIPOrCIDR(host) {
+                rawTarget = cidr
+                buttonLabel = host
+                alreadyInVpn = state.rules.vpnIpCidrs.contains(cidr)
+            } else {
+                let suggested = Formatters.suggestedRootDomain(host)
+                rawTarget = suggested
+                buttonLabel = suggested
+                alreadyInVpn = !suggested.isEmpty && state.rules.vpnDomainSuffixes.contains(suggested)
+            }
+        } else if !conn.metadata.destinationIP.isEmpty,
+                  let cidr = Formatters.normalizeIPOrCIDR(conn.metadata.destinationIP) {
+            rawTarget = cidr
+            buttonLabel = conn.metadata.destinationIP
+            alreadyInVpn = state.rules.vpnIpCidrs.contains(cidr)
+        } else {
+            rawTarget = ""
+            buttonLabel = ""
+            alreadyInVpn = false
+        }
 
         return HStack(spacing: 12) {
             Circle()
@@ -162,17 +185,17 @@ struct ConnectionsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if conn.isDirect && !suggested.isEmpty {
+            if conn.isDirect && !rawTarget.isEmpty {
                 Button {
-                    Task { await state.addDomainToVPN(suggested, applyImmediately: true) }
+                    Task { await state.addDomainToVPN(rawTarget, applyImmediately: true) }
                 } label: {
-                    Text(alreadyInVpn ? "В VPN" : "+ \(suggested)")
+                    Text(alreadyInVpn ? "В VPN" : "+ \(buttonLabel)")
                         .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .disabled(alreadyInVpn || state.isBusy)
-                .help("Добавить \(suggested) в VPN")
+                .help("Добавить \(buttonLabel) в VPN")
             }
         }
         .padding(.vertical, 3)

@@ -83,6 +83,7 @@ struct VpnRulesConfig: Codable, Equatable {
     var vpnIpCidrs: [String]
     var vpnProcessNames: [String]
     var directDomainSuffixes: [String]
+    var directIpCidrs: [String]
     var enabledRuleSets: [String]
 
     enum CodingKeys: String, CodingKey {
@@ -93,17 +94,19 @@ struct VpnRulesConfig: Codable, Equatable {
         case vpnIpCidrs = "vpn_ip_cidrs"
         case vpnProcessNames = "vpn_process_names"
         case directDomainSuffixes = "direct_domain_suffixes"
+        case directIpCidrs = "direct_ip_cidrs"
         case enabledRuleSets = "enabled_rule_sets"
     }
 
     init(
-        comment: String? = "Редактируемый список сайтов и приложений, которые ВСЕГДА идут через VPN. Всё остальное идёт напрямую через провайдера.",
+        comment: String? = "Редактируемый список сайтов, IP и приложений, которые ВСЕГДА идут через VPN. Всё остальное идёт напрямую через провайдера.",
         vpnDomains: [String] = [],
         vpnDomainSuffixes: [String] = [],
         vpnDomainKeywords: [String] = [],
         vpnIpCidrs: [String] = [],
         vpnProcessNames: [String] = [],
         directDomainSuffixes: [String] = [],
+        directIpCidrs: [String] = [],
         enabledRuleSets: [String] = []
     ) {
         self.comment = comment
@@ -113,6 +116,7 @@ struct VpnRulesConfig: Codable, Equatable {
         self.vpnIpCidrs = vpnIpCidrs
         self.vpnProcessNames = vpnProcessNames
         self.directDomainSuffixes = directDomainSuffixes
+        self.directIpCidrs = directIpCidrs
         self.enabledRuleSets = enabledRuleSets
     }
 
@@ -125,6 +129,7 @@ struct VpnRulesConfig: Codable, Equatable {
         vpnIpCidrs = try c.decodeIfPresent([String].self, forKey: .vpnIpCidrs) ?? []
         vpnProcessNames = try c.decodeIfPresent([String].self, forKey: .vpnProcessNames) ?? []
         directDomainSuffixes = try c.decodeIfPresent([String].self, forKey: .directDomainSuffixes) ?? []
+        directIpCidrs = try c.decodeIfPresent([String].self, forKey: .directIpCidrs) ?? []
         enabledRuleSets = try c.decodeIfPresent([String].self, forKey: .enabledRuleSets) ?? []
     }
 }
@@ -583,6 +588,9 @@ enum Formatters {
         if let schemeRange = s.range(of: "://") {
             s = String(s[schemeRange.upperBound...])
         }
+        if let at = s.lastIndex(of: "@") {
+            s = String(s[s.index(after: at)...])
+        }
         if let slash = s.firstIndex(of: "/") {
             s = String(s[..<slash])
         }
@@ -596,8 +604,91 @@ enum Formatters {
         return s
     }
 
+    /// Parses IPv4 / IPv6 address or CIDR (also accepts `ip:port`, `[ipv6]:port`, `http://ip:port/path`, `user@ip`)
+    /// and returns a normalized CIDR string (e.g. `38.7.145.241/32`, `38.7.145.0/24`, `2001:db8::1/128`),
+    /// or `nil` if the input is not an IP address or CIDR.
+    static func normalizeIPOrCIDR(_ input: String) -> String? {
+        var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+
+        // Strip scheme (http://, ssh://, etc.)
+        if let schemeRange = s.range(of: "://") {
+            s = String(s[schemeRange.upperBound...])
+        }
+        // Strip userinfo (root@38.7.145.241)
+        if let at = s.lastIndex(of: "@") {
+            s = String(s[s.index(after: at)...])
+        }
+
+        // Handle explicit CIDR suffix first (e.g. 38.7.145.0/24 or 2001:db8::/32)
+        if let slashIdx = s.firstIndex(of: "/") {
+            let hostPart = String(s[..<slashIdx])
+            let rest = String(s[s.index(after: slashIdx)...])
+            if let prefix = Int(rest) {
+                if let ip4 = canonicalIPv4(hostPart), (0...32).contains(prefix) {
+                    return "\(ip4)/\(prefix)"
+                }
+                let unbracketed = hostPart.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                if let ip6 = canonicalIPv6(unbracketed), (0...128).contains(prefix) {
+                    return "\(ip6)/\(prefix)"
+                }
+            }
+            // Otherwise it might be a URL path like http://38.7.145.241:8080/login
+            s = hostPart
+        }
+
+        // Bracketed IPv6 with optional :port, e.g. [2001:db8::1]:443
+        if s.hasPrefix("["), let closeBracket = s.firstIndex(of: "]") {
+            let inside = String(s[s.index(after: s.startIndex)..<closeBracket])
+            if let ip6 = canonicalIPv6(inside) {
+                return "\(ip6)/128"
+            }
+            return nil
+        }
+
+        // Plain IPv4
+        if let ip4 = canonicalIPv4(s) {
+            return "\(ip4)/32"
+        }
+
+        // Plain IPv6
+        if let ip6 = canonicalIPv6(s) {
+            return "\(ip6)/128"
+        }
+
+        // IPv4:port
+        if let colon = s.lastIndex(of: ":"), s.firstIndex(of: ":") == colon {
+            let hostPart = String(s[..<colon])
+            let portPart = String(s[s.index(after: colon)...])
+            if Int(portPart) != nil, let ip4 = canonicalIPv4(hostPart) {
+                return "\(ip4)/32"
+            }
+        }
+
+        return nil
+    }
+
+    private static func canonicalIPv4(_ s: String) -> String? {
+        var addr = in_addr()
+        guard s.withCString({ inet_pton(AF_INET, $0, &addr) }) == 1 else { return nil }
+        var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+        return String(cString: buf)
+    }
+
+    private static func canonicalIPv6(_ s: String) -> String? {
+        var addr = in6_addr()
+        guard s.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { return nil }
+        var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        guard inet_ntop(AF_INET6, &addr, &buf, socklen_t(INET6_ADDRSTRLEN)) != nil else { return nil }
+        return String(cString: buf)
+    }
+
     /// Suggests the registrable root domain (e.g. `api.sub.example.com` -> `example.com`)
     static func suggestedRootDomain(_ host: String) -> String {
+        if let cidr = normalizeIPOrCIDR(host) {
+            return cidr
+        }
         let clean = normalizeDomain(host)
         let parts = clean.split(separator: ".")
         if parts.count <= 2 { return clean }

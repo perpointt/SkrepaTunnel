@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum RulesSubTab: String, CaseIterable, Identifiable {
-    case domains = "Сайты"
+    case domains = "Сайты и IP"
     case apps = "Приложения"
     case direct = "Исключения"
     case ruleSets = "Готовые списки"
@@ -22,7 +22,7 @@ struct RulesView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Через VPN идут только сайты, приложения и списки ниже — остальное работает напрямую. Поддомены и их IP подхватываются автоматически.")
+                Text("Через VPN идут только сайты, IP-адреса, приложения и списки ниже — остальное работает напрямую. Поддомены и их IP подхватываются автоматически.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -91,7 +91,7 @@ struct RulesView: View {
     private var domainsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                TextField("Домен или ссылка (например, example.com)", text: $newDomain)
+                TextField("Домен, ссылка или IP / подсеть (например, example.com или 38.7.145.241)", text: $newDomain)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { addVpnDomain() }
                 Button("Добавить в VPN") { addVpnDomain() }
@@ -102,7 +102,7 @@ struct RulesView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField("Поиск по списку…", text: $searchText)
+                TextField("Поиск по сайтам и IP…", text: $searchText)
                     .textFieldStyle(.plain)
                 if !searchText.isEmpty {
                     Button { searchText = "" } label: {
@@ -111,7 +111,7 @@ struct RulesView: View {
                     .buttonStyle(.plain)
                 }
                 Spacer()
-                Text("Всего: \(state.rules.vpnDomainSuffixes.count + state.rules.vpnDomains.count)")
+                Text("Сайтов: \(state.rules.vpnDomainSuffixes.count + state.rules.vpnDomains.count) · IP: \(state.rules.vpnIpCidrs.count)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -120,6 +120,39 @@ struct RulesView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
 
             List {
+                let filteredCidrs = state.rules.vpnIpCidrs.filter {
+                    searchText.isEmpty || $0.localizedCaseInsensitiveContains(searchText)
+                }
+                if !filteredCidrs.isEmpty {
+                    Section("IP-адреса и подсети через VPN") {
+                        ForEach(filteredCidrs, id: \.self) { cidr in
+                            HStack {
+                                Image(systemName: "network")
+                                    .foregroundStyle(.orange)
+                                Text(cidr)
+                                    .font(.system(.body, design: .monospaced))
+                                if cidr.hasSuffix("/32") || cidr.hasSuffix("/128") {
+                                    Text("точный IP")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("подсеть")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button(role: .destructive) {
+                                    state.rules.vpnIpCidrs.removeAll { $0 == cidr }
+                                    state.rulesDirty = true
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                }
+
                 Section("Сайты через VPN") {
                     let filtered = state.rules.vpnDomainSuffixes.filter {
                         searchText.isEmpty || $0.localizedCaseInsensitiveContains(searchText)
@@ -250,12 +283,12 @@ struct RulesView: View {
 
     private var directSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Эти сайты всегда идут напрямую, даже если попали в готовые списки VPN.")
+            Text("Эти сайты и IP-адреса всегда идут напрямую, даже если попали в готовые списки VPN.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 8) {
-                TextField("Например, sberbank.ru", text: $newDirectDomain)
+                TextField("Домен или IP (например, sberbank.ru или 1.2.3.4)", text: $newDirectDomain)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { addDirectDomain() }
                 Button("Добавить") { addDirectDomain() }
@@ -263,7 +296,7 @@ struct RulesView: View {
                     .disabled(newDirectDomain.trimmingCharacters(in: .whitespaces).isEmpty)
             }
 
-            if state.rules.directDomainSuffixes.isEmpty {
+            if state.rules.directDomainSuffixes.isEmpty && state.rules.directIpCidrs.isEmpty {
                 ContentUnavailableView(
                     "Исключений нет",
                     systemImage: "arrow.uturn.right.circle",
@@ -272,20 +305,45 @@ struct RulesView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(state.rules.directDomainSuffixes, id: \.self) { dom in
-                        HStack {
-                            Image(systemName: "arrow.uturn.right")
-                                .foregroundStyle(.green)
-                            Text(dom)
-                                .font(.system(.body, design: .monospaced))
-                            Spacer()
-                            Button(role: .destructive) {
-                                state.rules.directDomainSuffixes.removeAll { $0 == dom }
-                                state.rulesDirty = true
-                            } label: {
-                                Image(systemName: "trash")
+                    if !state.rules.directIpCidrs.isEmpty {
+                        Section("IP-адреса и подсети напрямую") {
+                            ForEach(state.rules.directIpCidrs, id: \.self) { cidr in
+                                HStack {
+                                    Image(systemName: "network")
+                                        .foregroundStyle(.green)
+                                    Text(cidr)
+                                        .font(.system(.body, design: .monospaced))
+                                    Spacer()
+                                    Button(role: .destructive) {
+                                        state.rules.directIpCidrs.removeAll { $0 == cidr }
+                                        state.rulesDirty = true
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
                             }
-                            .buttonStyle(.borderless)
+                        }
+                    }
+
+                    if !state.rules.directDomainSuffixes.isEmpty {
+                        Section("Сайты напрямую") {
+                            ForEach(state.rules.directDomainSuffixes, id: \.self) { dom in
+                                HStack {
+                                    Image(systemName: "arrow.uturn.right")
+                                        .foregroundStyle(.green)
+                                    Text(dom)
+                                        .font(.system(.body, design: .monospaced))
+                                    Spacer()
+                                    Button(role: .destructive) {
+                                        state.rules.directDomainSuffixes.removeAll { $0 == dom }
+                                        state.rulesDirty = true
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
                         }
                     }
                 }
@@ -357,10 +415,22 @@ struct RulesView: View {
     // MARK: - Helpers
 
     private func addVpnDomain() {
+        if let cidr = Formatters.normalizeIPOrCIDR(newDomain) {
+            if !state.rules.vpnIpCidrs.contains(cidr) {
+                state.rules.vpnIpCidrs.insert(cidr, at: 0)
+                state.rules.directIpCidrs.removeAll { $0 == cidr }
+                state.rulesDirty = true
+                state.showToast("Добавлен IP \(cidr). Нажми «Сохранить и применить».", isError: false)
+            }
+            newDomain = ""
+            return
+        }
+
         let dom = Formatters.normalizeDomain(newDomain)
         guard !dom.isEmpty else { return }
         if !state.rules.vpnDomainSuffixes.contains(dom) {
             state.rules.vpnDomainSuffixes.insert(dom, at: 0)
+            state.rules.directDomainSuffixes.removeAll { $0 == dom }
             state.rulesDirty = true
         }
         newDomain = ""
@@ -377,6 +447,15 @@ struct RulesView: View {
     }
 
     private func addDirectDomain() {
+        if let cidr = Formatters.normalizeIPOrCIDR(newDirectDomain) {
+            if !state.rules.directIpCidrs.contains(cidr) {
+                state.rules.directIpCidrs.insert(cidr, at: 0)
+                state.rulesDirty = true
+            }
+            newDirectDomain = ""
+            return
+        }
+
         let dom = Formatters.normalizeDomain(newDirectDomain)
         guard !dom.isEmpty else { return }
         if !state.rules.directDomainSuffixes.contains(dom) {

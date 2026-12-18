@@ -19,18 +19,32 @@
 Данные и профили каждого пользователя хранятся локально в `~/Library/Application Support/SkrepaTunnel/`.
 
 ## Возможности
-- **Чистый статический ISP IPv4:** зарубежные сервисы всегда видят один и тот же домашний ISP IP (не дата-центр, без капч и блокировок).
+- **Чистый статический ISP IPv4 или свой Exit VPS (VLESS + REALITY):** зарубежные сервисы видят стабильный европейский IP (домашний ISP без капч или собственный выделенный Exit VPS).
+- **Мульти-тенантный Entry VPS (изоляция по `auth_user`):** один Entry VPS (Литва) может обслуживать сразу несколько пользователей/выходов — каждый тенант со своими паролями/UUID маршрутизируется строго в свой Exit (`owner → Static ISP`, `friend → Exit VPS`, …), без доступа к чужому выходу и с отдельными файлами ссылок `secrets/clients/<id>-links.txt`.
 - **3 анти-DPI транспорта на Entry VPS:** `Hysteria 2` (UDP + прыжки портов `20000:40000` + Salamander), `AnyTLS` (TCP 443), `VLESS + HTTPUpgrade` через Cloudflare CDN.
 - **Whitelist-маршрутизация:** через VPN идут только нужные сайты, приложения и 21 локальная база `.srs` (AI, GitHub, YouTube, Telegram, соцсети, Re:filter), всё остальное идёт напрямую.
 - **Нативное macOS-приложение `SkrepaTunnel.app`** (SwiftUI + Menu Bar): живой инспектор соединений с добавлением доменов в 1 клик, редактор правил и серверов, системный **PF Kill Switch** (0 утечек IP и 0 утечек DNS).
 
 ## Структура репозитория
 
-- [`DEPLOY_PROMPT.md`](./DEPLOY_PROMPT.md) — пошаговое руководство по покупке серверов/прокси/домена и готовый промпт для автоматического развёртывания каскада с нуля.
-- [`server-entry/`](./server-entry/) — скрипты аудита Exit-прокси, базовой настройки и деплоя `sing-box` + `Nginx` + `nftables` на Entry VPS.
+- [`DEPLOY_PROMPT.md`](./DEPLOY_PROMPT.md) — пошаговое руководство по покупке серверов/прокси/домена и готовые промпты для развёртывания каскада с нуля и добавления новых Exit VPS / пользователей.
+- [`server-entry/`](./server-entry/) — скрипты аудита Exit-прокси, базовой настройки и мульти-тенантного деплоя Entry VPS (`deploy-singbox.sh`, `sync.sh`, `manage-tenants.py`, `test-tenants.sh`).
+- [`server-exit/`](./server-exit/) — развёртывание Exit VPS на `sing-box` (`VLESS + REALITY`) одной командой с Mac (`provision.sh`, `setup-exit-reality.sh`).
 - [`client-mac/`](./client-mac/) — правила [`vpn-rules.json`](./client-mac/vpn-rules.json), системный контроллер `skrepa-ctl`, установщик и приёмочные тесты.
 - [`app-macos/`](./app-macos/) — исходники `SkrepaTunnel.app`, [`build-app.sh`](./app-macos/build-app.sh) и [`build-release.sh`](./app-macos/build-release.sh) (сборка `.dmg` и `.zip` для GitHub Releases).
-- [`examples/`](./examples/) — шаблоны конфигов без секретов.
+- [`examples/`](./examples/) — шаблоны конфигов без секретов (`tenants.example.json`, `server-secrets.example.json`, `profiles.example.json`, `infra.example.env`).
+
+## Добавление нового Exit VPS / пользователя (2 команды с Mac)
+
+```bash
+# 1. Развернуть VLESS + REALITY на новом Exit VPS и записать в secrets/tenants.json
+./server-exit/provision.sh friend root@<EXIT_VPS_IP> --name "Friend VPS"
+
+# 2. Атомарно обновить Entry VPS, выгрузить secrets/clients/friend-links.txt и проверить изоляцию
+./server-entry/sync.sh --test
+```
+
+Подробные инструкции (включая подключение второго Static ISP SOCKS5-прокси, `--skip-hardening` для серверов с другими сервисами, `--lock-to-entry` и готовые промпты для ИИ-агента) — в [`DEPLOY_PROMPT.md`](./DEPLOY_PROMPT.md).
 
 ## Сборка релиза (`.dmg` + `.zip`) из исходников
 

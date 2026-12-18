@@ -17,3 +17,5 @@ app-macos/build/
 app-macos/release/
 .DS_Store
 *.log
+__pycache__/
+*.pyc

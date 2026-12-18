@@ -1,0 +1,34 @@
+{
+  "tenants": [
+    {
+      "id": "owner",
+      "name": "EU Static ISP",
+      "enabled": true,
+      "direct_link": false,
+      "exit": {
+        "type": "socks",
+        "server": "YOUR_STATIC_ISP_PROXY_IP",
+        "server_port": 12324,
+        "version": "5",
+        "username": "YOUR_PROXY_USERNAME",
+        "password": "YOUR_PROXY_PASSWORD"
+      }
+    },
+    {
+      "id": "friend",
+      "name": "Friend VPS (NL)",
+      "enabled": true,
+      "direct_link": true,
+      "exit": {
+        "type": "vless_reality",
+        "server": "YOUR_EXIT_VPS_IP",
+        "server_port": 443,
+        "uuid": "00000000-0000-4000-8000-000000000000",
+        "sni": "www.microsoft.com",
+        "fingerprint": "chrome",
+        "reality_public_key": "REPLACE_WITH_REALITY_PUBLIC_KEY",
+        "reality_short_id": "0123456789abcdef"
+      }
+    }
+  ]
+}

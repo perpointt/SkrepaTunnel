@@ -1,28 +1,25 @@
 # Руководство и промпт для развёртывания каскадного VPN (SkrepaTunnel)
 
 Этот документ содержит:
-1. **Пошаговую инструкцию покупок** (Entry VPS, Static ISP Exit IPv4, домен и Cloudflare) — с точными настройками тарифов и частыми ловушками.
+1. **Пошаговую инструкцию покупок** (Entry VPS, Exit-узел: Static ISP IPv4 или собственный Exit VPS с VLESS + REALITY, домен и Cloudflare) — с точными настройками тарифов и частыми ловушками.
 2. **Готовый промпт для ИИ-агента**, который разворачивает весь каскад на сервере и настраивает macOS-клиент с учётом всех реальных проблем ТСПУ, SOCKS5, `sing-box 1.14` и macOS PF.
+3. **Мульти-тенантное расширение** — команды и готовые промпты для ИИ-агента, чтобы одной связкой добавлять новые Exit VPS (`VLESS + REALITY`), дополнительные ISP-прокси и изолированных пользователей на существующий Entry VPS.
 
 ---
 
 ## Часть 1. Что и где купить (Этап 0, бюджет ~\$9/мес)
 
-### Целевая архитектура (100% вне юрисдикции РФ)
+### Целевая архитектура (100% вне юрисдикции РФ, с поддержкой нескольких выходов)
 ```text
-Mac (SkrepaTunnel / sing-box 1.14, Whitelist VPN + PF Kill Switch)
+Клиенты (SkrepaTunnel.app / мобильные клиенты, Whitelist VPN + PF Kill Switch)
    ├── Обычные сайты (банки РФ, Госуслуги, локалка) ──► Напрямую через провайдера
    └── Сайты и приложения из VPN-списка
           ├── [1] Hysteria 2 (UDP Port Hopping 20000:40000 + Salamander)  ──┐
           ├── [2] AnyTLS (TCP 443 + свой домен + сайт-заглушка)           ──┼──► Entry VPS (Литва, ~€3.5/мес)
-          └── [3] VLESS + HTTPUpgrade (Cloudflare CDN)                    ──┘           │
-                                                                                        ▼
-                                                                        Static ISP Exit IPv4 (NL/DE, ~$5.4/мес)
-                                                                        • 1 выделенный домашний ISP IP (НЕ ДЦ!)
-                                                                        • Никакой ротации IP, 0 капч
-                                                                                        │
-                                                                                        ▼
-                                                                        Интернет всегда видит 1 чистый EU ISP IP
+          └── [3] VLESS + HTTPUpgrade (Cloudflare CDN)                    ──┘           │  (изоляция по auth_user)
+                                                                                        ├── owner  ──► Static ISP Exit IPv4 (SOCKS5)
+                                                                                        ├── friend ──► Exit VPS #2 (VLESS + REALITY)
+                                                                                        └── ...    ──► Любые новые Exit-узлы
 ```
 
 > **Почему без российских VPS:** российские серверы подпадают под реестр хостингов РКН / «Антифрод 2.0/3.0» и часто ловят троттлинг на зарубежных стыках. Каскад `Литва → Европа Static ISP` даёт пинг ~50 мс и полностью находится вне РФ.
@@ -51,7 +48,11 @@ pbcopy < ~/.ssh/id_ed25519.pub
 
 ---
 
-### Шаг 3. Купи 1 выделенный Static ISP Exit IPv4 в Европе (~\$5.40/мес)
+### Шаг 3. Выбери Exit-узел: Static ISP IPv4 (SOCKS5) ИЛИ собственный Exit VPS (VLESS + REALITY)
+
+Каскад поддерживает оба варианта (и позволяет совмещать их на одном Entry VPS для разных пользователей через `secrets/tenants.json`):
+
+#### Вариант 3А. Static ISP Exit IPv4 в Европе (~\$5.40/мес) — минимум капч, домашний IP
 
 > **Главная ловушка:** НЕ покупай `Rotating Residential` (оплата за ГБ ~\$4–5/ГБ — YouTube/Discord/GitHub сожгут трафик за пару вечеров, и IP постоянно меняется) и НЕ покупай `Datacenter` (капчи и 403 на Reddit, Claude, ChatGPT). Нужен строго **ISP / Static Residential** с оплатой за 1 IP в месяц.
 
@@ -67,8 +68,16 @@ pbcopy < ~/.ssh/id_ed25519.pub
    - `Fresh IPs every renewal` — **не нужно**: нам нужен один постоянный IP, который не меняется при продлении.
 6. **После покупки:**
    - В личном кабинете переключи формат на **SOCKS5**.
-   - *Важно для IPRoyal:* HTTP-прокси висит на порту `12323`, а **SOCKS5 — на порту `12324`** (если панель выдала `12323`, скрипт `check-exit.sh` и `deploy-singbox.sh` автоматически проверят и используют `12324`).
+   - *Важно для IPRoyal:* HTTP-прокси висит на порту `12323`, а **SOCKS5 — на порту `12324`** (если панель выдала `12323`, скрипты `check-exit.sh`, `manage-tenants.py` и `deploy-singbox.sh` автоматически используют `12324`).
    - Сохрани данные локально в `secrets/exit-proxy.txt` в формате `host:port:username:password` (`chmod 600`), **в чат пароль не отправляй**.
+
+#### Вариант 3Б. Свой Exit VPS (VLESS + REALITY на `sing-box 1.14`) — полный контроль, UDP и прямой резерв
+
+Подходит, если у тебя или у друга уже есть европейский VPS (Ubuntu 24.04/26.04 или Debian 12, x86_64 или ARM64) и вы хотите ходить через него за Entry VPS:
+- **Домен и сертификаты Let's Encrypt на Exit VPS НЕ нужны** — `VLESS + REALITY` (`xtls-rprx-vision`) маскируется под чужой TLS 1.3 сайт (например `www.microsoft.com` или `www.apple.com`).
+- Поддерживает и TCP, и **UDP** (звонки, игры), без двойного шифрования поверх HTTPS.
+- При открытом `443/tcp` клиент получает **4-ю прямую ссылку** (`Direct → Exit VPS`) в обход Entry VPS на случай техобслуживания Литвы; при необходимости порт `443/tcp` можно жёстко закрыть в UFW только на IP Entry VPS флагом `--lock-to-entry`.
+- Перед установкой добавь свой публичный SSH-ключ на Exit VPS (`ssh-copy-id root@<EXIT_IP>`). Развёртывание выполняется одной командой `./server-exit/provision.sh` (см. Часть 3 ниже).
 
 ---
 
@@ -164,4 +173,122 @@ pbcopy < ~/.ssh/id_ed25519.pub
    - VPN OFF + KS ON (0 утечек IP и 0 утечек DNS — с отключённым `trap ERR` на время ожидаемо-заблокированных проверок);
    - 5 холодных перезапусков + 20 свежих подключений — все 20/20 возвращают один и тот же Static ISP IP;
    - KS OFF + VPN OFF — чистый возврат обычного интернета провайдера.
+````
+
+---
+
+## Часть 3. Мульти-тенантность: добавление новых Exit VPS и пользователей
+
+Один Entry VPS (Литва) поддерживает неограниченное число изолированных связок `Пользователь → Свой Exit` через маршрутизацию по `auth_user` внутри `sing-box`:
+- Реестр всех связок хранится локально в `secrets/tenants.json` (`chmod 600`, шаблон: [`examples/tenants.example.json`](./examples/tenants.example.json)).
+- Персональные входные пароли/UUID для каждого тенанта хранятся в `secrets/server-secrets.json` под ключом `users.<tenant_id>` (существующий `owner` сохраняет свои пароли без переимпорта).
+- Готовые ссылки для каждого человека экспортируются **раздельно** в `secrets/clients/<tenant_id>-links.txt` (`chmod 600`) — безопасно передавать без риска слить чужие креды.
+- В `route.rules` на Entry VPS действует жёсткая изоляция: `auth_user: [<id>] -> exit-<id>`, а любой нематченный трафик с inbound-ов получает `action: "reject"`.
+
+### Быстрые команды с Mac (без агента)
+
+**1. Добавить новый Exit VPS (VLESS + REALITY):**
+```bash
+# На чистый Ubuntu/Debian VPS (включает hardening + UFW + BBR + sing-box VLESS REALITY):
+./server-exit/provision.sh <tenant_id> root@<EXIT_VPS_IP> --name "Friend VPS"
+
+# Если на VPS уже работают другие сервисы (syncthing/боты/сайты) и нельзя трогать SSH/fail2ban:
+./server-exit/provision.sh <tenant_id> root@<EXIT_VPS_IP> --name "Friend VPS" --skip-hardening
+
+# Если нужно закрыть порт 443 на Exit VPS в UFW строго под IP Entry VPS (без прямого входа):
+./server-exit/provision.sh <tenant_id> root@<EXIT_VPS_IP> --name "Friend VPS" --lock-to-entry
+
+# Применить на Entry VPS (атомарный рестарт с автооткатом), обновить бэкап,
+# выгрузить secrets/clients/<tenant_id>-links.txt и прогнать non-TUN тест всех маршрутов:
+./server-entry/sync.sh --test
+```
+
+**2. Добавить ещё один Static ISP SOCKS5-прокси:**
+```bash
+# Сохрани креды нового прокси в secrets/exit-<tenant_id>.txt (host:port:user:pass, chmod 600)
+python3 ./server-entry/manage-tenants.py upsert-socks \
+  --id <tenant_id> --name "Friend ISP" --cred-file secrets/exit-<tenant_id>.txt
+./server-entry/sync.sh --test
+```
+
+**3. Управление существующими тенантами:**
+```bash
+# Посмотреть список всех тенантов (без секретов)
+python3 ./server-entry/manage-tenants.py list
+
+# Временно отключить / включить пользователя (после этого обязательно sync.sh)
+python3 ./server-entry/manage-tenants.py set-enabled <tenant_id> off
+./server-entry/sync.sh
+
+# Прогнать безопасный non-TUN тест всех тенантов и их скоростей (сеть Mac и PF не трогаются)
+./server-entry/test-tenants.sh --speed
+```
+
+---
+
+### Готовый промпт #1: добавить нового пользователя со своим Exit VPS (VLESS + REALITY)
+
+Скопируй и вставь в чат с ИИ-агентом, подставив `<tenant_id>`, `<DISPLAY_NAME>` и `<EXIT_VPS_IP>`:
+
+````markdown
+Добавь нового изолированного пользователя на существующий Entry VPS в проекте SkrepaTunnel (`<Пользователь> → Entry VPS (Литва) → его Exit VPS на VLESS + REALITY`) без поломки текущих пользователей и без изменения сетевых настроек моего Mac.
+
+### Входные данные
+- Рабочая директория проекта: `<ПУТЬ_К_РЕПОЗИТОРИЮ>`
+- Идентификатор тенанта (`tenant_id`, латиница/цифры): `<tenant_id>`
+- Отображаемое имя профиля: `<DISPLAY_NAME>`
+- Новый Exit VPS: `ssh root@<EXIT_VPS_IP>` (SSH-ключ уже добавлен)
+- Что делать со старым VPN на новом Exit VPS (если стоит): `<снести старый VPN / чистый сервер>`
+- Закрывать ли порт 443 на Exit VPS строго на IP Entry VPS (`--lock-to-entry`): `<нет (оставить прямой резерв) / да>`
+
+### Строгие правила безопасности
+1. НЕ трогай сетевые настройки моего Mac, системный VPN (`skrepa-ctl`), TUN и PF Kill Switch — тестируй всё только через не-TUN локальный `server-entry/test-tenants.sh`.
+2. НЕ печатай пароли, UUID, приватные ключи и готовые ссылки в чат, логи и git — всё храни строго в `secrets/` (`chmod 700/600`).
+3. НЕ ломай существующих тенантов (`owner` и остальных) — их пароли/UUID в `secrets/server-secrets.json` обязаны остаться прежними.
+
+### Порядок действий
+1. Подключись по SSH к `root@<EXIT_VPS_IP>` в режиме read-only и проверь:
+   - ОС, архитектуру, `ss -tulpn`, `systemctl list-units`, `docker ps -a`, `ufw status verbose`, `sshd -T` (`PasswordAuthentication`).
+   - Выяви **не-VPN сервисы** (веб-серверы, боты, syncthing, базы и т.д.) — их категорически не трогать и НЕ делать `ufw reset`!
+   - Если на сервере стоит старый VPN (`x-ui`/`3x-ui`, `xray`, `amnezia`, `wireguard`, `outline`), аккуратно останови и удали только его службы, файлы и лишние правила UFW, освободив `443/tcp`.
+   - Проверь с Exit VPS TLS 1.3 + HTTP/2 пинг до `www.microsoft.com`, `www.apple.com`, `www.cloudflare.com` и выбери лучший SNI.
+2. Запусти `./server-exit/provision.sh <tenant_id> root@<EXIT_VPS_IP> --name "<DISPLAY_NAME>" --sni <SNI>` (добавь `--skip-hardening`, если на сервере есть чужие сервисы или включён `PasswordAuthentication yes`, чтобы не закрыть владельцу доступ; добавь `--lock-to-entry`, если нужен режим «только через Entry»).
+3. Запусти `./server-entry/sync.sh --test`:
+   - Атомарно обновит `/etc/sing-box/config.json` на Entry VPS с проверкой `sing-box check` и автооткатом при сбое.
+   - Обновит бэкап `secrets/entry-backup.tar.gz`.
+   - Выгрузит персональные ссылки в `secrets/clients/<tenant_id>-links.txt`.
+   - Проверит через изолированный non-TUN тест, что `owner` и `<tenant_id>` выходят строго под своими разными Exit IP и открывают `chatgpt.com`, `claude.ai`, `reddit.com` с HTTP 200.
+4. Отчитайся о результатах (выходные IP каждого тенанта, какие сервисы на Exit VPS сохранены, путь к файлу ссылок для передачи пользователю).
+````
+
+---
+
+### Готовый промпт #2: добавить нового пользователя со своим Static ISP SOCKS5-прокси
+
+````markdown
+Добавь нового изолированного пользователя с выделенным Static ISP SOCKS5-прокси на существующий Entry VPS в проекте SkrepaTunnel (`<Пользователь> → Entry VPS → его Static ISP IPv4`).
+
+### Входные данные
+- Рабочая директория проекта: `<ПУТЬ_К_РЕПОЗИТОРИЮ>`
+- Идентификатор тенанта: `<tenant_id>`
+- Отображаемое имя профиля: `<DISPLAY_NAME>`
+- Креды нового прокси уже лежат локально в `secrets/exit-<tenant_id>.txt` (`host:port:user:pass`, `chmod 600`; в чат их не печатать!).
+
+### Порядок действий
+1. НЕ трогай сетевые настройки Mac, системный VPN и PF Kill Switch. НЕ печатай секреты в чат.
+2. Проверь чистоту нового прокси с Entry VPS (аналогично `server-entry/check-exit.sh`: `ip-api.com` `hosting: false`, `proxy: false`, `chatgpt.com`, `claude.ai`, `reddit.com` HTTP 200, скорость 10 МБ; учти порт `12324` для IPRoyal SOCKS5).
+3. Зарегистрируй тенанта: `python3 ./server-entry/manage-tenants.py upsert-socks --id <tenant_id> --name "<DISPLAY_NAME>" --cred-file secrets/exit-<tenant_id>.txt`.
+4. Примени и проверь: `./server-entry/sync.sh --test` (убедись, что у `owner` и `<tenant_id>` разные выходные IP и оба работают по всем 3 транспортам).
+5. Сообщи путь к `secrets/clients/<tenant_id>-links.txt` для импорта в `SkrepaTunnel.app`.
+````
+
+---
+
+### Готовый промпт #3: отключить пользователя или ротировать его ключи
+
+````markdown
+Выполни ротацию/отключение тенанта `<tenant_id>` на Entry VPS в проекте SkrepaTunnel без затрагивания остальных пользователей и без изменения сети Mac:
+- Для отключения: `python3 ./server-entry/manage-tenants.py set-enabled <tenant_id> off && ./server-entry/sync.sh --test`.
+- Для ротации ключей на Exit VPS: `./server-exit/provision.sh <tenant_id> root@<EXIT_VPS_IP> --name "<DISPLAY_NAME>" --force-rotate` (плюс `--skip-hardening` при необходимости), затем `./server-entry/sync.sh --test`.
+- Для ротации входных паролей на Entry VPS: удали блок `users.<tenant_id>` из `secrets/server-secrets.json` (не трогая остальных пользователей), затем запусти `./server-entry/sync.sh --test` и передай пользователю обновлённый `secrets/clients/<tenant_id>-links.txt`.
 ````

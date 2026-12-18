@@ -155,11 +155,69 @@ final class AppState: ObservableObject {
     func loadRules() {
         do {
             let data = try Data(contentsOf: URL(fileURLWithPath: AppPaths.rulesPath))
-            rules = try JSONDecoder().decode(VpnRulesConfig.self, from: data)
+            var loaded = try JSONDecoder().decode(VpnRulesConfig.self, from: data)
+            let migrated = migrateStrayIPs(in: &loaded)
+            rules = loaded
+            if migrated {
+                try? writeRulesToDisk()
+            }
             rulesDirty = false
         } catch {
             showToast("Не удалось прочитать vpn-rules.json: \(error.localizedDescription)", isError: true)
         }
+    }
+
+    /// Moves any bare IP/CIDR entries that were previously added into domain lists
+    /// over to `vpnIpCidrs` / `directIpCidrs`.
+    private func migrateStrayIPs(in cfg: inout VpnRulesConfig) -> Bool {
+        var changed = false
+
+        var keptVpnSuffixes: [String] = []
+        for entry in cfg.vpnDomainSuffixes {
+            if let cidr = Formatters.normalizeIPOrCIDR(entry) {
+                if !cfg.vpnIpCidrs.contains(cidr) {
+                    cfg.vpnIpCidrs.insert(cidr, at: 0)
+                }
+                changed = true
+            } else {
+                keptVpnSuffixes.append(entry)
+            }
+        }
+        if keptVpnSuffixes.count != cfg.vpnDomainSuffixes.count {
+            cfg.vpnDomainSuffixes = keptVpnSuffixes
+        }
+
+        var keptVpnDomains: [String] = []
+        for entry in cfg.vpnDomains {
+            if let cidr = Formatters.normalizeIPOrCIDR(entry) {
+                if !cfg.vpnIpCidrs.contains(cidr) {
+                    cfg.vpnIpCidrs.insert(cidr, at: 0)
+                }
+                changed = true
+            } else {
+                keptVpnDomains.append(entry)
+            }
+        }
+        if keptVpnDomains.count != cfg.vpnDomains.count {
+            cfg.vpnDomains = keptVpnDomains
+        }
+
+        var keptDirectSuffixes: [String] = []
+        for entry in cfg.directDomainSuffixes {
+            if let cidr = Formatters.normalizeIPOrCIDR(entry) {
+                if !cfg.directIpCidrs.contains(cidr) {
+                    cfg.directIpCidrs.insert(cidr, at: 0)
+                }
+                changed = true
+            } else {
+                keptDirectSuffixes.append(entry)
+            }
+        }
+        if keptDirectSuffixes.count != cfg.directDomainSuffixes.count {
+            cfg.directDomainSuffixes = keptDirectSuffixes
+        }
+
+        return changed
     }
 
     func loadProfiles() {
@@ -331,12 +389,24 @@ final class AppState: ObservableObject {
         }
     }
 
-    func addDomainToVPN(_ rawDomain: String, applyImmediately: Bool = true) async {
-        let domain = Formatters.normalizeDomain(rawDomain)
+    func addDomainToVPN(_ rawTarget: String, applyImmediately: Bool = true) async {
+        if let cidr = Formatters.normalizeIPOrCIDR(rawTarget) {
+            if !rules.vpnIpCidrs.contains(cidr) {
+                rules.vpnIpCidrs.insert(cidr, at: 0)
+                rulesDirty = true
+            }
+            rules.directIpCidrs.removeAll { $0 == cidr }
+            if applyImmediately {
+                await saveAndApplyRules()
+            }
+            return
+        }
+
+        let domain = Formatters.normalizeDomain(rawTarget)
         guard !domain.isEmpty else { return }
 
         if !rules.vpnDomainSuffixes.contains(domain) {
-            rules.vpnDomainSuffixes.append(domain)
+            rules.vpnDomainSuffixes.insert(domain, at: 0)
             rulesDirty = true
         }
         // Remove from direct overrides if present

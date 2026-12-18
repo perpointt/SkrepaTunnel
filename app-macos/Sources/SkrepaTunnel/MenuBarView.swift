@@ -4,6 +4,7 @@ import SwiftUI
 struct MenuBarView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.openWindow) private var openWindow
+    let appDelegate: AppDelegate
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -53,8 +54,8 @@ struct MenuBarView: View {
             Divider()
 
             Button("Открыть SkrepaTunnel") {
-                openWindow(id: "main")
-                NSApp.activate(ignoringOtherApps: true)
+                appDelegate.openMainWindowAction = { openWindow(id: "main") }
+                appDelegate.showMainWindow()
             }
 
             Button("Восстановить сеть") {
@@ -64,8 +65,8 @@ struct MenuBarView: View {
 
             Divider()
 
-            Button("Закрыть") {
-                NSApplication.shared.terminate(nil)
+            Button("Выйти") {
+                appDelegate.requestExplicitQuit()
             }
         }
     }

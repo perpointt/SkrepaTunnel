@@ -183,15 +183,61 @@ enum ConfigBuilder {
             }
         }
 
+        // Separate domains from any IPs/CIDRs (auto-migrates bare IPs even if saved in domain lists)
+        func appendUnique(_ item: String, to list: inout [String]) {
+            if !list.contains(item) { list.append(item) }
+        }
+
+        var effectiveDirectDomains: [String] = []
+        var effectiveDirectIpCidrs: [String] = []
+        for entry in rules.directIpCidrs {
+            if let cidr = Formatters.normalizeIPOrCIDR(entry) {
+                appendUnique(cidr, to: &effectiveDirectIpCidrs)
+            }
+        }
+        for entry in rules.directDomainSuffixes {
+            if let cidr = Formatters.normalizeIPOrCIDR(entry) {
+                appendUnique(cidr, to: &effectiveDirectIpCidrs)
+            } else {
+                let dom = Formatters.normalizeDomain(entry)
+                if !dom.isEmpty { appendUnique(dom, to: &effectiveDirectDomains) }
+            }
+        }
+
+        var effectiveVpnDomains: [String] = []
+        var effectiveVpnDomainSuffixes: [String] = []
+        var effectiveVpnIpCidrs: [String] = []
+        for entry in rules.vpnIpCidrs {
+            if let cidr = Formatters.normalizeIPOrCIDR(entry) {
+                appendUnique(cidr, to: &effectiveVpnIpCidrs)
+            }
+        }
+        for entry in rules.vpnDomains {
+            if let cidr = Formatters.normalizeIPOrCIDR(entry) {
+                appendUnique(cidr, to: &effectiveVpnIpCidrs)
+            } else {
+                let dom = Formatters.normalizeDomain(entry)
+                if !dom.isEmpty { appendUnique(dom, to: &effectiveVpnDomains) }
+            }
+        }
+        for entry in rules.vpnDomainSuffixes {
+            if let cidr = Formatters.normalizeIPOrCIDR(entry) {
+                appendUnique(cidr, to: &effectiveVpnIpCidrs)
+            } else {
+                let dom = Formatters.normalizeDomain(entry)
+                if !dom.isEmpty { appendUnique(dom, to: &effectiveVpnDomainSuffixes) }
+            }
+        }
+
         // DNS rules
         var dnsRules: [[String: Any]] = []
-        if !rules.directDomainSuffixes.isEmpty {
-            dnsRules.append(["domain_suffix": rules.directDomainSuffixes, "server": "dns-direct"])
+        if !effectiveDirectDomains.isEmpty {
+            dnsRules.append(["domain_suffix": effectiveDirectDomains, "server": "dns-direct"])
         }
-        if !rules.vpnDomains.isEmpty || !rules.vpnDomainSuffixes.isEmpty || !rules.vpnDomainKeywords.isEmpty {
+        if !effectiveVpnDomains.isEmpty || !effectiveVpnDomainSuffixes.isEmpty || !rules.vpnDomainKeywords.isEmpty {
             var r: [String: Any] = ["server": "dns-vpn"]
-            if !rules.vpnDomains.isEmpty { r["domain"] = rules.vpnDomains }
-            if !rules.vpnDomainSuffixes.isEmpty { r["domain_suffix"] = rules.vpnDomainSuffixes }
+            if !effectiveVpnDomains.isEmpty { r["domain"] = effectiveVpnDomains }
+            if !effectiveVpnDomainSuffixes.isEmpty { r["domain_suffix"] = effectiveVpnDomainSuffixes }
             if !rules.vpnDomainKeywords.isEmpty { r["domain_keyword"] = rules.vpnDomainKeywords }
             dnsRules.append(r)
         }
@@ -207,18 +253,21 @@ enum ConfigBuilder {
             ["action": "sniff", "timeout": "100ms"],
         ]
 
-        if !rules.directDomainSuffixes.isEmpty {
-            routeRules.append(["domain_suffix": rules.directDomainSuffixes, "outbound": "direct"])
+        if !effectiveDirectDomains.isEmpty {
+            routeRules.append(["domain_suffix": effectiveDirectDomains, "outbound": "direct"])
         }
-        if !rules.vpnDomains.isEmpty || !rules.vpnDomainSuffixes.isEmpty || !rules.vpnDomainKeywords.isEmpty {
+        if !effectiveDirectIpCidrs.isEmpty {
+            routeRules.append(["ip_cidr": effectiveDirectIpCidrs, "outbound": "direct"])
+        }
+        if !effectiveVpnDomains.isEmpty || !effectiveVpnDomainSuffixes.isEmpty || !rules.vpnDomainKeywords.isEmpty {
             var m: [String: Any] = ["outbound": "proxy-select"]
-            if !rules.vpnDomains.isEmpty { m["domain"] = rules.vpnDomains }
-            if !rules.vpnDomainSuffixes.isEmpty { m["domain_suffix"] = rules.vpnDomainSuffixes }
+            if !effectiveVpnDomains.isEmpty { m["domain"] = effectiveVpnDomains }
+            if !effectiveVpnDomainSuffixes.isEmpty { m["domain_suffix"] = effectiveVpnDomainSuffixes }
             if !rules.vpnDomainKeywords.isEmpty { m["domain_keyword"] = rules.vpnDomainKeywords }
             routeRules.append(m)
         }
-        if !rules.vpnIpCidrs.isEmpty {
-            routeRules.append(["ip_cidr": rules.vpnIpCidrs, "outbound": "proxy-select"])
+        if !effectiveVpnIpCidrs.isEmpty {
+            routeRules.append(["ip_cidr": effectiveVpnIpCidrs, "outbound": "proxy-select"])
         }
         if !rules.vpnProcessNames.isEmpty {
             routeRules.append(["process_name": rules.vpnProcessNames, "outbound": "proxy-select"])
