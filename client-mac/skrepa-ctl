@@ -1,0 +1,432 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# SKREPA_HELPER_VERSION=2
+# SkrepaTunnel privileged system controller (zero Python / zero Homebrew dependency)
+# Installed to: /usr/local/libexec/skrepa-ctl (root:wheel, 0755)
+
+DATA_DIR="__SKREPA_DATA_DIR__"
+APP_USER="__SKREPA_USER__"
+APP_BIN="__SKREPA_APP_BIN__"
+UPDATER="__SKREPA_UPDATER__"
+TEST_SCRIPT="__SKREPA_TEST_SCRIPT__"
+
+SKREPA_GROUP="_skrepa"
+SINGBOX="/usr/local/libexec/skrepa-singbox"
+
+if [[ "$DATA_DIR" == "__SKREPA_DATA_DIR__" ]]; then
+  DATA_DIR="${SKREPA_DATA_DIR:-$HOME/Library/Application Support/SkrepaTunnel}"
+fi
+if [[ "$APP_USER" == "__SKREPA_USER__" ]]; then
+  APP_USER="${SUDO_USER:-$(whoami)}"
+fi
+if [[ "$APP_BIN" == "__SKREPA_APP_BIN__" ]]; then
+  APP_BIN="/Applications/SkrepaTunnel.app/Contents/MacOS/SkrepaTunnel"
+fi
+if [[ "$UPDATER" == "__SKREPA_UPDATER__" ]]; then
+  UPDATER="/Applications/SkrepaTunnel.app/Contents/Resources/scripts/update-rulesets.sh"
+fi
+if [[ "$TEST_SCRIPT" == "__SKREPA_TEST_SCRIPT__" ]]; then
+  TEST_SCRIPT="/Applications/SkrepaTunnel.app/Contents/Resources/scripts/test-transports.sh"
+fi
+if [[ ! -x "$SINGBOX" && -x "/opt/homebrew/bin/sing-box" ]]; then
+  SINGBOX="/opt/homebrew/bin/sing-box"
+fi
+
+CLIENT_CFG="${DATA_DIR}/secrets/client-config.json"
+CACHE_DB="${DATA_DIR}/cache/sing-box-cache.db"
+
+DAEMON_LABEL="local.skrepatunnel.singbox"
+DAEMON_PLIST="/Library/LaunchDaemons/${DAEMON_LABEL}.plist"
+
+PF_ANCHOR="local.skrepatunnel"
+PF_ANCHOR_FILE="/etc/pf.anchors/${PF_ANCHOR}"
+
+VPN_MARKER="/var/db/skrepatunnel.vpn-enabled"
+KS_MARKER="/var/db/skrepatunnel.ks-enabled"
+PF_TOKEN_FILE="/var/db/skrepatunnel.pf-token"
+STATE_FILE="/var/db/skrepatunnel.state"
+LOG_FILE="/var/log/skrepatunnel-singbox.log"
+
+export PATH="/usr/local/libexec:/usr/local/bin:/opt/homebrew/bin:/usr/sbin:/sbin:/usr/bin:/bin"
+
+require_root() {
+  if [[ "$(id -u)" -ne 0 ]]; then
+    echo "ERROR: skrepa-ctl $1 requires root (use sudo /usr/local/libexec/skrepa-ctl $1)" >&2
+    exit 1
+  fi
+}
+
+json_escape() {
+  local s="${1:-}"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+
+detect_physical_net() {
+  local ifname="" service="" dns=""
+
+  for cand in en0 en1 en2 en3 en4 en5 en6 en7 en8 en9 en10 en11 en12; do
+    if ipconfig getifaddr "$cand" >/dev/null 2>&1; then
+      ifname="$cand"
+      break
+    fi
+  done
+  [[ -z "$ifname" ]] && ifname="en0"
+
+  service=$(networksetup -listallhardwareports 2>/dev/null | awk -v dev="$ifname" '
+    /^Hardware Port:/ { sub(/^Hardware Port: /, ""); port=$0 }
+    /^Device:/ { if ($2 == dev) { print port; exit } }
+  ' || true)
+  [[ -z "$service" ]] && service="Wi-Fi"
+
+  dns=$(ipconfig getoption "$ifname" domain_name_server 2>/dev/null | awk '{print $1}' || true)
+  if [[ -z "$dns" || "$dns" == "172.19.0.2" || "$dns" == "127.0.0.1" ]]; then
+    dns=$(scutil --dns 2>/dev/null | awk '/nameserver\[0\]/{if ($3 != "172.19.0.2" && $3 != "127.0.0.1") {print $3; exit}}' || true)
+  fi
+
+  printf "%s|%s|%s\n" "$ifname" "$service" "$dns"
+}
+
+save_state() {
+  local ifname="$1" service="$2" dns="$3"
+  cat > "$STATE_FILE" <<EOF
+ACTIVE_IF=${ifname}
+NET_SERVICE=${service}
+DIRECT_DNS=${dns}
+EOF
+  chmod 644 "$STATE_FILE"
+}
+
+restore_dns() {
+  local svc=""
+  if [[ -f "$STATE_FILE" ]]; then
+    svc=$(awk -F= '/^NET_SERVICE=/{print substr($0, index($0,$2)); exit}' "$STATE_FILE" 2>/dev/null || true)
+  fi
+  if [[ -n "$svc" ]]; then
+    networksetup -setdnsservers "$svc" Empty 2>/dev/null || true
+  fi
+  if [[ "$svc" != "Wi-Fi" ]]; then
+    networksetup -setdnsservers "Wi-Fi" Empty 2>/dev/null || true
+  fi
+  dscacheutil -flushcache 2>/dev/null || true
+  killall -HUP mDNSResponder 2>/dev/null || true
+}
+
+get_singbox_pid() {
+  pgrep -f "${SINGBOX} run -c ${CLIENT_CFG}" 2>/dev/null | head -n 1 || true
+}
+
+run_builder() {
+  local direct_dns="${1:-}"
+  if [[ ! -x "$APP_BIN" ]]; then
+    echo "ERROR: SkrepaTunnel binary not found at $APP_BIN" >&2
+    return 1
+  fi
+  if [[ -n "$direct_dns" ]]; then
+    sudo -u "$APP_USER" "$APP_BIN" --build-config --data-dir "$DATA_DIR" --singbox "$SINGBOX" --direct-dns "$direct_dns"
+  else
+    sudo -u "$APP_USER" "$APP_BIN" --build-config --data-dir "$DATA_DIR" --singbox "$SINGBOX"
+  fi
+}
+
+rotate_log_if_big() {
+  if [[ -f "$LOG_FILE" ]]; then
+    local sz
+    sz=$(stat -f%z "$LOG_FILE" 2>/dev/null || echo 0)
+    if [[ "$sz" -gt 5242880 ]]; then
+      tail -n 500 "$LOG_FILE" > "${LOG_FILE}.tmp" 2>/dev/null || true
+      mv -f "${LOG_FILE}.tmp" "$LOG_FILE" 2>/dev/null || true
+    fi
+  fi
+  touch "$LOG_FILE"
+  chmod 644 "$LOG_FILE"
+}
+
+is_clash_api_up() {
+  local code
+  code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 1 "http://127.0.0.1:9090/version" 2>/dev/null || echo "000")
+  [[ "$code" == "200" || "$code" == "401" ]]
+}
+
+wait_for_singbox() {
+  local i
+  for i in $(seq 1 24); do
+    if [[ -n "$(get_singbox_pid)" ]] && is_clash_api_up; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
+cmd_status() {
+  local pid vpn_running ks_enabled pf_loaded clash_up netinfo ifname service dns
+  pid=$(get_singbox_pid)
+  if [[ -n "$pid" ]]; then
+    vpn_running="true"
+  else
+    vpn_running="false"
+    pid="0"
+  fi
+
+  if [[ -f "$KS_MARKER" ]]; then
+    ks_enabled="true"
+  else
+    ks_enabled="false"
+  fi
+
+  pf_loaded="false"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    if pfctl -a "$PF_ANCHOR" -sr 2>/dev/null | grep -q "block drop"; then
+      pf_loaded="true"
+    fi
+  else
+    pf_loaded="$ks_enabled"
+  fi
+
+  if is_clash_api_up; then
+    clash_up="true"
+  else
+    clash_up="false"
+  fi
+
+  netinfo=$(detect_physical_net)
+  IFS='|' read -r ifname service dns <<< "$netinfo"
+
+  printf '{"vpn_running": %s, "pid": %s, "killswitch_enabled": %s, "pf_anchor_loaded": %s, "clash_api_up": %s, "active_interface": "%s", "network_service": "%s", "direct_dns": "%s"}\n' \
+    "$vpn_running" "$pid" "$ks_enabled" "$pf_loaded" "$clash_up" \
+    "$(json_escape "$ifname")" "$(json_escape "$service")" "$(json_escape "$dns")"
+}
+
+cmd_start() {
+  require_root "start"
+  local netinfo ifname service dns
+  netinfo=$(detect_physical_net)
+  IFS='|' read -r ifname service dns <<< "$netinfo"
+  save_state "$ifname" "$service" "$dns"
+
+  echo "Detected interface=${ifname}, service=${service}, router_dns=${dns:-dhcp}"
+  run_builder "$dns"
+  rotate_log_if_big
+
+  pkill -TERM -f "${SINGBOX} run -c ${CLIENT_CFG}" 2>/dev/null || true
+  sleep 0.3
+
+  touch "$VPN_MARKER"
+  chmod 644 "$VPN_MARKER"
+
+  networksetup -setdnsservers "$service" 172.19.0.2 2>/dev/null || true
+  dscacheutil -flushcache 2>/dev/null || true
+
+  launchctl bootout "system/${DAEMON_LABEL}" 2>/dev/null || true
+  launchctl bootstrap system "$DAEMON_PLIST"
+  launchctl kickstart -k "system/${DAEMON_LABEL}"
+
+  if wait_for_singbox; then
+    echo "OK: SkrepaTunnel started (PID $(get_singbox_pid))"
+    return 0
+  else
+    echo "ERROR: sing-box did not come up in time; restoring DNS" >&2
+    rm -f "$VPN_MARKER"
+    launchctl bootout "system/${DAEMON_LABEL}" 2>/dev/null || true
+    restore_dns
+    tail -n 30 "$LOG_FILE" >&2 || true
+    return 1
+  fi
+}
+
+cmd_stop() {
+  require_root "stop"
+  rm -f "$VPN_MARKER"
+  launchctl bootout "system/${DAEMON_LABEL}" 2>/dev/null || true
+  pkill -TERM -f "${SINGBOX} run -c ${CLIENT_CFG}" 2>/dev/null || true
+  sleep 0.4
+  pkill -KILL -f "${SINGBOX} run -c ${CLIENT_CFG}" 2>/dev/null || true
+  restore_dns
+  echo "OK: SkrepaTunnel stopped (Kill Switch untouched)"
+}
+
+cmd_reload() {
+  require_root "reload"
+  local reset_cache="false"
+  if [[ "${1:-}" == "--reset-cache" ]]; then
+    reset_cache="true"
+  fi
+
+  local netinfo ifname service dns
+  netinfo=$(detect_physical_net)
+  IFS='|' read -r ifname service dns <<< "$netinfo"
+  save_state "$ifname" "$service" "$dns"
+
+  run_builder "$dns"
+
+  if [[ "$reset_cache" == "true" ]]; then
+    rm -f "$CACHE_DB"
+  fi
+
+  if [[ -n "$(get_singbox_pid)" || -f "$VPN_MARKER" ]]; then
+    rotate_log_if_big
+    networksetup -setdnsservers "$service" 172.19.0.2 2>/dev/null || true
+    touch "$VPN_MARKER"
+    launchctl bootout "system/${DAEMON_LABEL}" 2>/dev/null || true
+    launchctl bootstrap system "$DAEMON_PLIST"
+    launchctl kickstart -k "system/${DAEMON_LABEL}"
+    if wait_for_singbox; then
+      echo "OK: SkrepaTunnel reloaded (PID $(get_singbox_pid))"
+    else
+      echo "ERROR: sing-box failed after reload" >&2
+      tail -n 30 "$LOG_FILE" >&2 || true
+      return 1
+    fi
+  else
+    echo "OK: Config rebuilt and validated (VPN currently stopped)"
+  fi
+}
+
+cmd_killswitch_on() {
+  require_root "killswitch-on"
+
+  if ! dscl . -read "/Groups/${SKREPA_GROUP}" >/dev/null 2>&1; then
+    echo "ERROR: system group ${SKREPA_GROUP} not found." >&2
+    return 1
+  fi
+  if ! grep -q "anchor \"${PF_ANCHOR}\"" /etc/pf.conf; then
+    echo "ERROR: anchor ${PF_ANCHOR} missing from /etc/pf.conf." >&2
+    return 1
+  fi
+  if ! pfctl -sr 2>/dev/null | grep -q "anchor \"${PF_ANCHOR}\""; then
+    pfctl -f /etc/pf.conf 2>/dev/null || true
+  fi
+
+  local tmp_pf
+  tmp_pf=$(mktemp /tmp/skrepatunnel.pf.XXXXXX)
+  cat > "$tmp_pf" <<EOF
+# SkrepaTunnel PF Kill Switch anchor
+pass quick on lo0 all
+pass out quick inet proto udp from any port 68 to any port 67 keep state
+pass out quick inet proto { tcp, udp } to { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255/32 } port != 53 keep state
+pass out quick inet proto icmp to { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } keep state
+pass out quick inet6 proto { tcp, udp } to { fe80::/10, fc00::/7, ff00::/8 } port != 53 keep state
+pass out quick inet6 proto ipv6-icmp to { fe80::/10, fc00::/7, ff00::/8 } keep state
+pass out quick proto { tcp, udp } group ${SKREPA_GROUP} keep state
+block drop out quick on { en0, en1, en2, en3, en4, en5, en6, en7, en8, en9, en10, en11, en12, bridge0 } all
+EOF
+
+  if ! pfctl -nf "$tmp_pf" >/dev/null 2>&1; then
+    echo "ERROR: PF rules validation failed!" >&2
+    pfctl -nf "$tmp_pf" >&2 || true
+    rm -f "$tmp_pf"
+    return 1
+  fi
+
+  install -m 644 -o root -g wheel "$tmp_pf" "$PF_ANCHOR_FILE"
+  rm -f "$tmp_pf"
+
+  pfctl -a "$PF_ANCHOR" -f "$PF_ANCHOR_FILE"
+
+  if [[ ! -f "$PF_TOKEN_FILE" ]]; then
+    local tok
+    tok=$(pfctl -E 2>&1 | awk '/Token :/{print $3; exit}' || true)
+    if [[ -n "$tok" ]]; then
+      echo "$tok" > "$PF_TOKEN_FILE"
+      chmod 600 "$PF_TOKEN_FILE"
+    fi
+  fi
+
+  touch "$KS_MARKER"
+  chmod 644 "$KS_MARKER"
+  echo "OK: PF Kill Switch ENABLED"
+}
+
+cmd_killswitch_off() {
+  require_root "killswitch-off"
+  pfctl -a "$PF_ANCHOR" -F all 2>/dev/null || true
+  : > "$PF_ANCHOR_FILE" 2>/dev/null || true
+  if [[ -f "$PF_TOKEN_FILE" ]]; then
+    local tok
+    tok=$(cat "$PF_TOKEN_FILE" 2>/dev/null || true)
+    if [[ -n "$tok" ]]; then
+      pfctl -X "$tok" 2>/dev/null || true
+    fi
+    rm -f "$PF_TOKEN_FILE"
+  fi
+  rm -f "$KS_MARKER"
+  echo "OK: PF Kill Switch DISABLED"
+}
+
+cmd_emergency_off() {
+  require_root "emergency-off"
+  set +e
+  rm -f "$VPN_MARKER" "$KS_MARKER"
+  launchctl bootout "system/${DAEMON_LABEL}" 2>/dev/null
+  pkill -TERM -f "${SINGBOX} run -c ${CLIENT_CFG}" 2>/dev/null
+  sleep 0.3
+  pkill -KILL -f "${SINGBOX} run -c ${CLIENT_CFG}" 2>/dev/null
+  pfctl -a "$PF_ANCHOR" -F all 2>/dev/null
+  : > "$PF_ANCHOR_FILE" 2>/dev/null
+  if [[ -f "$PF_TOKEN_FILE" ]]; then
+    tok=$(cat "$PF_TOKEN_FILE" 2>/dev/null)
+    [[ -n "$tok" ]] && pfctl -X "$tok" 2>/dev/null
+    rm -f "$PF_TOKEN_FILE"
+  fi
+  restore_dns
+  set -e
+  echo "OK: Emergency reset complete — VPN stopped, Kill Switch cleared, DHCP DNS restored."
+}
+
+cmd_boot_restore() {
+  require_root "boot-restore"
+  if [[ -f "$KS_MARKER" ]]; then
+    cmd_killswitch_on || true
+  fi
+  if [[ -f "$VPN_MARKER" ]]; then
+    sleep 4
+    cmd_start || true
+  fi
+}
+
+cmd_update_rules() {
+  require_root "update-rules"
+  sudo -u "$APP_USER" /bin/bash "$UPDATER" "${DATA_DIR}/rulesets"
+  cmd_reload
+}
+
+cmd_logs() {
+  local lines="${1:-120}"
+  if [[ -f "$LOG_FILE" ]]; then
+    tail -n "$lines" "$LOG_FILE"
+  else
+    echo "(лог пуст)"
+  fi
+}
+
+cmd_test_transports() {
+  if [[ "$(id -u)" -eq 0 ]]; then
+    sudo -u "$APP_USER" -g "$SKREPA_GROUP" /bin/bash "$TEST_SCRIPT" "$DATA_DIR" "$APP_BIN" "$SINGBOX"
+  else
+    /bin/bash "$TEST_SCRIPT" "$DATA_DIR" "$APP_BIN" "$SINGBOX"
+  fi
+}
+
+subcmd="${1:-status}"
+shift || true
+
+case "$subcmd" in
+  status)          cmd_status ;;
+  start)           cmd_start ;;
+  stop)            cmd_stop ;;
+  reload)          cmd_reload "$@" ;;
+  killswitch-on)   cmd_killswitch_on ;;
+  killswitch-off)  cmd_killswitch_off ;;
+  emergency-off)   cmd_emergency_off ;;
+  boot-restore)    cmd_boot_restore ;;
+  update-rules)    cmd_update_rules ;;
+  logs)            cmd_logs "$@" ;;
+  test-transports) cmd_test_transports ;;
+  *)
+    echo "Usage: skrepa-ctl {status|start|stop|reload [--reset-cache]|killswitch-on|killswitch-off|emergency-off|boot-restore|update-rules|logs [N]|test-transports}" >&2
+    exit 1
+    ;;
+esac

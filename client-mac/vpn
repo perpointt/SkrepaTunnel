@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="${SKREPA_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+RULES="$ROOT/client-mac/vpn-rules.json"
+BUILDER="$ROOT/client-mac/build-config.py"
+CLIENT_CFG="$ROOT/secrets/client-config.json"
+TEST_SCRIPT="$ROOT/client-mac/test-transports.sh"
+SINGBOX="/opt/homebrew/bin/sing-box"
+SECRETS_JSON="$ROOT/secrets/server-secrets.json"
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  status)
+    echo "=== sing-box process ==="
+    pgrep -fl "sing-box" || echo "Not running"
+    echo ""
+    echo "=== Clash API (127.0.0.1:9090) ==="
+    if curl -sS --max-time 2 "http://127.0.0.1:9090/version" >/dev/null 2>&1; then
+      SECRET=$(python3 -c "import json; print(json.load(open('$SECRETS_JSON'))['clash_secret'])")
+      curl -sS --max-time 3 -H "Authorization: Bearer $SECRET" "http://127.0.0.1:9090/proxies/proxy-select" | python3 -m json.tool
+    else
+      echo "Clash API not reachable (VPN not started)"
+    fi
+    ;;
+
+  list)
+    python3 -c "
+import json
+d = json.load(open('$RULES'))
+print('Domains:', ', '.join(d.get('vpn_domains', [])))
+print('Suffixes (' + str(len(d.get('vpn_domain_suffixes', []))) + '):')
+for x in d.get('vpn_domain_suffixes', []):
+    print('  -', x)
+print('CIDRs:', ', '.join(d.get('vpn_ip_cidrs', [])))
+print('Processes:', ', '.join(d.get('vpn_process_names', [])))
+"
+    ;;
+
+  add)
+    target="${1:-}"
+    if [[ -z "$target" ]]; then
+      echo "Usage: vpn add <domain.com>" >&2
+      exit 1
+    fi
+    python3 - "$RULES" "$target" <<'PY'
+import json, sys
+p, dom = sys.argv[1], sys.argv[2].strip().lower().lstrip(".")
+d = json.load(open(p))
+arr = d.setdefault("vpn_domain_suffixes", [])
+if dom not in arr:
+    arr.append(dom)
+    json.dump(d, open(p, "w"), indent=2, ensure_ascii=False)
+    print(f"Added: {dom}")
+else:
+    print(f"Already present: {dom}")
+PY
+    python3 "$BUILDER"
+    echo "Done. Restart sing-box to apply if running."
+    ;;
+
+  remove)
+    target="${1:-}"
+    if [[ -z "$target" ]]; then
+      echo "Usage: vpn remove <domain.com>" >&2
+      exit 1
+    fi
+    python3 - "$RULES" "$target" <<'PY'
+import json, sys
+p, dom = sys.argv[1], sys.argv[2].strip().lower().lstrip(".")
+d = json.load(open(p))
+changed = False
+for key in ("vpn_domains", "vpn_domain_suffixes"):
+    if dom in d.get(key, []):
+        d[key].remove(dom)
+        changed = True
+if changed:
+    json.dump(d, open(p, "w"), indent=2, ensure_ascii=False)
+    print(f"Removed: {dom}")
+else:
+    print(f"Not found: {dom}")
+PY
+    python3 "$BUILDER"
+    ;;
+
+  build)
+    python3 "$BUILDER"
+    ;;
+
+  update-rules)
+    bash "$ROOT/client-mac/update-rulesets.sh"
+    python3 "$BUILDER"
+    ;;
+
+  test-socks)
+    bash "$TEST_SCRIPT"
+    ;;
+
+  start-fg)
+    DIRECT_DNS=$(ipconfig getoption en0 domain_name_server 2>/dev/null | awk '{print $1}' || true)
+    if [[ -z "$DIRECT_DNS" || "$DIRECT_DNS" == "172.19.0.2" ]]; then
+      DIRECT_DNS=$(scutil --dns 2>/dev/null | awk '/nameserver\[0\]/{if ($3 != "172.19.0.2") {print $3; exit}}' || true)
+    fi
+    if [[ -n "$DIRECT_DNS" ]]; then
+      echo "Detected router/ISP DNS: $DIRECT_DNS"
+      python3 "$BUILDER" --direct-dns "$DIRECT_DNS"
+    else
+      python3 "$BUILDER"
+    fi
+    echo "Starting sing-box in FOREGROUND (no PF, no daemon). Press Ctrl+C to stop cleanly."
+    echo "Dashboard: http://127.0.0.1:9090/ui"
+    cleanup_fg() {
+      echo ""
+      echo "Restoring Wi-Fi DNS to DHCP..."
+      sudo networksetup -setdnsservers Wi-Fi Empty 2>/dev/null || true
+      echo "Cleanly stopped."
+    }
+    trap cleanup_fg EXIT INT TERM
+    sudo networksetup -setdnsservers Wi-Fi 172.19.0.2 2>/dev/null || true
+    sudo "$SINGBOX" run -c "$CLIENT_CFG"
+    ;;
+
+  off)
+    echo "Stopping sing-box and ensuring clean network state..."
+    if [[ -x /usr/local/libexec/skrepa-ctl ]]; then
+      sudo /usr/local/libexec/skrepa-ctl emergency-off
+      exit 0
+    fi
+    sudo pkill -TERM -f "$SINGBOX run -c $CLIENT_CFG" 2>/dev/null || true
+    sleep 1
+    sudo pkill -KILL -f "$SINGBOX run -c $CLIENT_CFG" 2>/dev/null || true
+    if [[ -f /etc/pf.anchors/local.skrepatunnel ]]; then
+      sudo pfctl -a local.skrepatunnel -F all 2>/dev/null || true
+    fi
+    sudo networksetup -setdnsservers Wi-Fi Empty 2>/dev/null || true
+    echo "Cleanly stopped."
+    ;;
+
+  ui)
+    SECRET=$(python3 -c "import json; print(json.load(open('$SECRETS_JSON'))['clash_secret'])")
+    echo "Web Dashboard: http://127.0.0.1:9090/ui"
+    echo "API endpoint:  http://127.0.0.1:9090"
+    echo "(Secret stored in $SECRETS_JSON)"
+    ;;
+
+  *)
+    cat <<'EOF'
+Usage: vpn <command>
+  status       Show sing-box process & active transport
+  list         Show all domains/apps routed through VPN
+  add <dom>    Add domain (and subdomains) to VPN list
+  remove <dom> Remove domain from VPN list
+  build        Rebuild and validate sing-box configs
+  test-socks   Safe non-TUN test of all 3 transports
+  start-fg     Run VPN in foreground (Ctrl+C restores everything)
+  off          Emergency stop & restore DHCP DNS
+  ui           Show local dashboard URL
+EOF
+    ;;
+esac

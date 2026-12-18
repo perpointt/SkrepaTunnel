@@ -1,0 +1,19 @@
+# Секреты и ключи (никогда не коммитить)
+secrets/
+*.key
+*.pem
+*.p12
+*.env
+.env*
+*nodes.json
+*config.json
+
+# Локальные отчёты, кэш, бинарные базы и системные файлы
+reports/
+client-mac/rulesets/
+client-mac/ui/
+app-macos/.build/
+app-macos/build/
+app-macos/release/
+.DS_Store
+*.log
