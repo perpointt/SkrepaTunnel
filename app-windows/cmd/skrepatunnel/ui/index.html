@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SkrepaTunnel</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="bgGrad" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#0f1c38"/>
+              <stop offset="55%" stop-color="#123b5c"/>
+              <stop offset="100%" stop-color="#0a617a"/>
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bgGrad)" stroke="#59d9fa" stroke-opacity="0.35" stroke-width="1.5"/>
+          <path d="M32 12L49 18.5L48.3 35C47.6 44.5 40 50.5 32 53C24 50.5 16.4 44.5 15.7 35L15 18.5L32 12Z" fill="#142947" fill-opacity="0.88" stroke="#3ddbf2" stroke-width="2.2" stroke-linejoin="round"/>
+          <g transform="translate(32,32) rotate(-25)">
+            <path d="M-4 8V-7A4 4 0 0 1 4 -7V7.5A3 3 0 0 1 -2 7.5V-4.5A2 2 0 0 1 2 -4.5V4" stroke="#f0fcff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+          </g>
+        </svg>
+        <div>
+          <div class="brand-title">SkrepaTunnel</div>
+          <div class="brand-sub" id="appVersion">Windows · v1.0.0</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="navList">
+        <button class="nav-item active" data-tab="dashboard">
+          <svg viewBox="0 0 24 24"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm0 17.93c-3.45-1.08-6-4.78-6-8.84V6.3l6-2.25v15.88z"/></svg>
+          <span>Подключение</span>
+        </button>
+        <button class="nav-item" data-tab="rules">
+          <svg viewBox="0 0 24 24"><path d="M3 5h2v2H3V5zm4 0h14v2H7V5zM3 11h2v2H3v-2zm4 0h14v2H7v-2zM3 17h2v2H3v-2zm4 0h14v2H7v-2z"/></svg>
+          <span>Правила и сайты</span>
+        </button>
+        <button class="nav-item" data-tab="connections">
+          <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg>
+          <span>Соединения</span>
+        </button>
+        <button class="nav-item" data-tab="servers">
+          <svg viewBox="0 0 24 24"><path d="M4 5h16a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm0 8h16a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1zm2-6v2h2V7H6zm0 8v2h2v-2H6z"/></svg>
+          <span>Серверы</span>
+        </button>
+        <button class="nav-item" data-tab="help">
+          <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75l-.9.92C13.45 12.9 13 13.5 13 15h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.26c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H8c0-2.21 1.79-4 4-4s4 1.79 4 4c0 .88-.36 1.68-.93 2.25z"/></svg>
+          <span>Справка</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-row">
+          <span class="status-dot" id="sidebarDot"></span>
+          <span class="status-label" id="sidebarStatus">Отключено</span>
+          <span class="ks-lock hidden" id="sidebarKsLock" title="Kill Switch включён">🔒</span>
+        </div>
+        <div class="sidebar-ip mono hidden" id="sidebarIp"></div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <div class="page-scroll" id="pageContent"></div>
+      <div class="toast hidden" id="toastBanner"></div>
+    </main>
+  </div>
+
+  <!-- Modal Container -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal-card" id="modalCard"></div>
+  </div>
+
+  <script>window.__SKREPA_TOKEN__ = "__SKREPA_TOKEN__";</script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -15,6 +15,9 @@ client-mac/ui/
 app-macos/.build/
 app-macos/build/
 app-macos/release/
+app-windows/build/
+app-windows/.cache/
+app-windows/cmd/skrepatunnel/*.syso
 .DS_Store
 *.log
 __pycache__/
