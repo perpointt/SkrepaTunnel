@@ -6,13 +6,14 @@
 
 ## Установка на Windows (x64)
 
-Никакого Go, Python или дополнительных драйверов не требуется — всё (`sing-box.exe`, `wintun.dll`, встроенный WebView2 UI и 21 база `.srs`) уже внутри архива:
+Никакого Go, Python или дополнительных драйверов не требуется — всё (`sing-box.exe`, `wintun.dll`, встроенный WebView2 UI и 21 база `.srs`) вшито в стандартный установщик:
 
-1. Скачай **`SkrepaTunnel-vX.X.X-windows-amd64.zip`** из папки [`releases/`](./releases/).
-2. Распакуй архив целиком в отдельную папку (например, `C:\SkrepaTunnel\`).
-3. Запусти **`SkrepaTunnel.exe`** → нажми **«Настроить систему»** (подтверди окно UAC Windows — права администратора нужны для виртуального адаптера Wintun и Windows Firewall Kill Switch).
+1. Скачай **`SkrepaTunnel-vX.X.X-windows-amd64-setup.exe`** из папки [`releases/`](./releases/).
+2. Запусти установщик — выбери папку установки (по умолчанию `C:\Program Files\SkrepaTunnel`) и нужные ярлыки (папка в меню «Пуск» и ярлык на рабочем столе опциональны).
+3. Запусти **SkrepaTunnel** → нажми **«Настроить систему»** (подтверди окно UAC Windows — права администратора нужны для виртуального адаптера Wintun и Windows Firewall Kill Switch).
 4. Перейди во вкладку **«Серверы»** → нажми **«Импорт по ссылке»** (`hy2://`, `vless://`, `anytls://`) или добавь сервер вручную → нажми **«Включить VPN»**!
 
+Удаляется стандартно через «Приложения и возможности» Windows (при удалении VPN и Kill Switch автоматически выключаются).  
 Закрытие окна сворачивает приложение в системный трей (рядом с часами), VPN продолжает работать. Полный выход — через правый клик по иконке в трее → **«Выйти»**.  
 Данные и профили хранятся локально в `%APPDATA%\SkrepaTunnel\`.
 
@@ -74,7 +75,7 @@
 # Собрать macOS релиз -> releases/SkrepaTunnel-v1.0.0-macos-arm64.{dmg,zip}
 ./app-macos/build-release.sh 1.0.0
 
-# Собрать Windows релиз -> releases/SkrepaTunnel-v1.0.0-windows-amd64.zip
+# Собрать Windows релиз -> releases/SkrepaTunnel-v1.0.0-windows-amd64-setup.exe
 ./app-windows/build-release.sh 1.0.0
 
 # Закоммитить и запушить папку releases/

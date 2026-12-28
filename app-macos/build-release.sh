@@ -43,7 +43,7 @@ rm -rf "$DMG_STAGE"
 # 3. Regenerate SHA-256 checksums across all release artifacts in releases/
 (
   cd "$RELEASE_DIR"
-  files=(SkrepaTunnel-v*.dmg SkrepaTunnel-v*.zip)
+  files=(SkrepaTunnel-v*.dmg SkrepaTunnel-v*.zip SkrepaTunnel-v*.exe)
   existing=()
   for f in "${files[@]}"; do
     [[ -f "$f" ]] && existing+=("$f")
