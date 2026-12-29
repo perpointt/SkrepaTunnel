@@ -821,6 +821,10 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 			writeJSON(w, http.StatusOK, map[string]any{"name": ""})
 			return
 		}
+		if !strings.EqualFold(filepath.Ext(path), ".exe") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Выберите приложение с расширением .exe"})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"name": filepath.Base(path)})
 	})
 

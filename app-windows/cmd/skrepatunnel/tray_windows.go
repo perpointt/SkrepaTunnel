@@ -4,7 +4,7 @@ package main
 
 import (
 	"fmt"
-	"syscall"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -375,12 +375,12 @@ func confirmQuitDialog(hwnd uintptr) bool {
 
 // PickExeDialog opens a native Windows Open File dialog filtered to *.exe applications.
 func PickExeDialog(ownerHwnd uintptr) (string, error) {
-	fileBuf := make([]uint16, 1024)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	fileBuf := make([]uint16, 32768)
 	// Filter string uses embedded NULs: "Приложения (*.exe)\0*.exe\0Все файлы (*.*)\0*.*\0\0"
 	filterStr := "Приложения (*.exe)\x00*.exe\x00Все файлы (*.*)\x00*.*\x00\x00"
-	filterU16 := syscall.StringToUTF16(filterStr)
-	// syscall.StringToUTF16 stops at first NUL; encode rune-by-rune instead:
-	filterU16 = encodeMultiSZ(filterStr)
+	filterU16 := encodeMultiSZ(filterStr)
 
 	titleU16, _ := windows.UTF16PtrFromString("Выбери приложение (.exe)")
 
@@ -396,6 +396,10 @@ func PickExeDialog(ownerHwnd uintptr) (string, error) {
 
 	ret, _, _ := procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
 	if ret == 0 {
+		code, _, _ := modComdlg32.NewProc("CommDlgExtendedError").Call()
+		if code != 0 {
+			return "", fmt.Errorf("Ошибка выбора файла Windows: 0x%X", code)
+		}
 		return "", nil
 	}
 	return windows.UTF16ToString(fileBuf), nil
