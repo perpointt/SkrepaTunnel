@@ -1,5 +1,5 @@
 (() => {
-  const TOKEN = window.__SKREPA_TOKEN__ || "";
+  const TOKEN = window.__SKREPA_VALUE__ || "";
 
   const PROTOCOLS = {
     hysteria2: {
@@ -59,7 +59,8 @@
 
   function applySnapshot(snap) {
     state = snap;
-    if (!rulesDirty && snap.rules) {
+    // Keep event handlers and the rendered editor on the same draft across polls.
+    if (!rulesDirty && snap.rules && (activeTab !== "rules" || !rulesDraft)) {
       rulesDraft = structuredClone(snap.rules);
     }
     updateSidebar();
@@ -595,30 +596,28 @@
     document.getElementById("btnAddKeyword")?.addEventListener("click", addKwFn);
     document.getElementById("newKeyword")?.addEventListener("keydown", (e) => { if (e.key === "Enter") addKwFn(); });
 
-    const addAppFn = () => {
-      const val = document.getElementById("newAppName").value.trim();
-      if (!val) return;
-      if (!r.vpn_process_names.includes(val)) {
-        r.vpn_process_names.push(val);
-        rulesDirty = true;
+    const addProcess = (raw) => {
+      const name = (raw || "").trim();
+      if (!name) return;
+      const names = rulesDraft.vpn_process_names ??= [];
+      if (names.some(p => p.toLowerCase() === name.toLowerCase())) {
+        showToast("Приложение уже в списке: " + name);
+        return;
       }
+      names.unshift(name);
+      rulesDirty = true;
       render();
+      showToast("Добавлено: " + name + ". Нажмите «Сохранить и применить».");
     };
+    const addAppFn = () => addProcess(document.getElementById("newAppName").value);
     document.getElementById("btnAddApp")?.addEventListener("click", addAppFn);
     document.getElementById("newAppName")?.addEventListener("keydown", (e) => { if (e.key === "Enter") addAppFn(); });
-
     document.getElementById("btnPickExe")?.addEventListener("click", async () => {
       try {
         const res = await api("/api/rules/pick-exe", "POST");
-        if (res.name && !r.vpn_process_names.includes(res.name)) {
-          r.vpn_process_names.push(res.name);
-          rulesDirty = true;
-          showToast(`Добавлено: ${res.name}. Нажми «Сохранить и применить».`);
-          render();
-        }
+        addProcess(res.name);
       } catch (err) { showToast(err.message, true); }
     });
-
     const addDirectFn = async () => {
       const raw = document.getElementById("newDirectDomain").value.trim();
       if (!raw) return;

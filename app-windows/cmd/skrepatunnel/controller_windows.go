@@ -20,10 +20,10 @@ import (
 const createNoWindow = 0x08000000
 
 var (
-	modShell32          = windows.NewLazySystemDLL("shell32.dll")
-	procIsUserAnAdmin   = modShell32.NewProc("IsUserAnAdmin")
-	procShellExecuteW   = modShell32.NewProc("ShellExecuteW")
-	ksRuleNames         = []string{
+	modShell32        = windows.NewLazySystemDLL("shell32.dll")
+	procIsUserAnAdmin = modShell32.NewProc("IsUserAnAdmin")
+	procShellExecuteW = modShell32.NewProc("ShellExecuteW")
+	ksRuleNames       = []string{
 		"SkrepaTunnel-KS-SingBox",
 		"SkrepaTunnel-KS-TUN",
 		"SkrepaTunnel-KS-DHCP",
@@ -329,17 +329,17 @@ func (c *SystemController) KillSwitchOn() error {
 		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-SingBox", "dir=out", "action=allow", "program=" + absSingbox, "profile=any", "enable=yes"},
 		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-TUN", "dir=out", "action=allow", "localip=172.19.0.1/30", "profile=any", "enable=yes"},
 		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-DHCP", "dir=out", "action=allow", "protocol=UDP", "localport=68", "remoteport=67", "profile=any", "enable=yes"},
-		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-LAN-TCP", "dir=out", "action=allow", "protocol=TCP", "remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,224.0.0.0/4,255.255.255.255/32,fe80::/10,fc00::/7,ff00::/8", "remoteport=1-52,54-65535", "profile=any", "enable=yes"},
-		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-LAN-UDP", "dir=out", "action=allow", "protocol=UDP", "remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,224.0.0.0/4,255.255.255.255/32,fe80::/10,fc00::/7,ff00::/8", "remoteport=1-52,54-65535", "profile=any", "enable=yes"},
+		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-LAN-TCP", "dir=out", "action=allow", "protocol=TCP", "remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,224.0.0.0/4,255.255.255.255,fe80::/10,fc00::/7,ff00::/8", "remoteport=1-52,54-65535", "profile=any", "enable=yes"},
+		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-LAN-UDP", "dir=out", "action=allow", "protocol=UDP", "remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,224.0.0.0/4,255.255.255.255,fe80::/10,fc00::/7,ff00::/8", "remoteport=1-52,54-65535", "profile=any", "enable=yes"},
 		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-LAN-ICMPv4", "dir=out", "action=allow", "protocol=icmpv4", "remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16", "profile=any", "enable=yes"},
 		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-LAN-ICMPv6", "dir=out", "action=allow", "protocol=icmpv6", "remoteip=fe80::/10,fc00::/7,ff00::/8", "profile=any", "enable=yes"},
-		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-Loopback", "dir=out", "action=allow", "remoteip=127.0.0.0/8,::1", "profile=any", "enable=yes"},
+		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-Loopback", "dir=out", "action=allow", "remoteip=127.0.0.0/8", "profile=any", "enable=yes"},
 	}
 
 	for _, args := range rules {
 		if out, err := runNetsh(args...); err != nil {
 			c.deleteAllKSRules()
-			return fmt.Errorf("Ошибка правила Windows Firewall (%s): %s", args[3], out)
+			return fmt.Errorf("Ошибка правила Windows Firewall (%s): %s", strings.TrimPrefix(args[4], "name="), strings.SplitN(out, "\n", 2)[0])
 		}
 	}
 
