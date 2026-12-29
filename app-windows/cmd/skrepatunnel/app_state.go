@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
-const AppVersion = "1.0.0"
+const (
+	AppVersion         = "1.0.0"
+	uiTokenPlaceholder = "{{SKREPA_TOKEN}}"
+)
 
 type AppState struct {
 	mu sync.RWMutex
@@ -642,7 +645,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 				http.Error(w, "UI asset missing", http.StatusInternalServerError)
 				return
 			}
-			html := strings.Replace(string(data), "__SKREPA_TOKEN__", token, 1)
+			html := strings.Replace(string(data), uiTokenPlaceholder, token, 1)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			_, _ = io.WriteString(w, html)
@@ -817,15 +820,12 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		if path == "" {
-			writeJSON(w, http.StatusOK, map[string]any{"name": ""})
+		name, err := extractExeFilename(path)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		if !strings.EqualFold(filepath.Ext(path), ".exe") {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Выберите приложение с расширением .exe"})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"name": filepath.Base(path)})
+		writeJSON(w, http.StatusOK, map[string]any{"name": name})
 	})
 
 	mux.HandleFunc("/api/rulesets/update", func(w http.ResponseWriter, r *http.Request) {
@@ -915,4 +915,18 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	return mux
+}
+
+func extractExeFilename(rawPath string) (string, error) {
+	p := cleanProcessName(rawPath)
+	if p == "" {
+		if strings.TrimSpace(rawPath) == "" {
+			return "", nil
+		}
+		return "", fmt.Errorf("Выбери приложение с расширением .exe")
+	}
+	if strings.EqualFold(p, ".exe") || !strings.EqualFold(filepath.Ext(p), ".exe") {
+		return "", fmt.Errorf("Выбери приложение с расширением .exe")
+	}
+	return p, nil
 }

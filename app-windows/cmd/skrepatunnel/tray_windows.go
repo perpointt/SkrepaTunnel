@@ -5,6 +5,8 @@ package main
 import (
 	"fmt"
 	"runtime"
+	"sync"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -70,25 +72,28 @@ const (
 )
 
 var (
-	modUser32               = windows.NewLazySystemDLL("user32.dll")
-	modComdlg32             = windows.NewLazySystemDLL("comdlg32.dll")
-	procShellNotifyIconW    = modShell32.NewProc("Shell_NotifyIconW")
-	procShowWindow          = modUser32.NewProc("ShowWindow")
-	procSetForegroundWindow = modUser32.NewProc("SetForegroundWindow")
-	procIsIconic            = modUser32.NewProc("IsIconic")
-	procCreatePopupMenu     = modUser32.NewProc("CreatePopupMenu")
-	procDestroyMenu         = modUser32.NewProc("DestroyMenu")
-	procAppendMenuW         = modUser32.NewProc("AppendMenuW")
-	procTrackPopupMenu      = modUser32.NewProc("TrackPopupMenu")
-	procGetCursorPos        = modUser32.NewProc("GetCursorPos")
-	procPostMessageW        = modUser32.NewProc("PostMessageW")
-	procDestroyWindow       = modUser32.NewProc("DestroyWindow")
-	procMessageBoxW         = modUser32.NewProc("MessageBoxW")
-	procLoadImageW          = modUser32.NewProc("LoadImageW")
-	procSetWindowLongPtrW   = modUser32.NewProc("SetWindowLongPtrW")
-	procCallWindowProcW     = modUser32.NewProc("CallWindowProcW")
-	procFindWindowW         = modUser32.NewProc("FindWindowW")
-	procGetOpenFileNameW    = modComdlg32.NewProc("GetOpenFileNameW")
+	modUser32                = windows.NewLazySystemDLL("user32.dll")
+	modComdlg32              = windows.NewLazySystemDLL("comdlg32.dll")
+	procShellNotifyIconW     = modShell32.NewProc("Shell_NotifyIconW")
+	procShowWindow           = modUser32.NewProc("ShowWindow")
+	procSetForegroundWindow  = modUser32.NewProc("SetForegroundWindow")
+	procIsIconic             = modUser32.NewProc("IsIconic")
+	procCreatePopupMenu      = modUser32.NewProc("CreatePopupMenu")
+	procDestroyMenu          = modUser32.NewProc("DestroyMenu")
+	procAppendMenuW          = modUser32.NewProc("AppendMenuW")
+	procTrackPopupMenu       = modUser32.NewProc("TrackPopupMenu")
+	procGetCursorPos         = modUser32.NewProc("GetCursorPos")
+	procPostMessageW         = modUser32.NewProc("PostMessageW")
+	procDestroyWindow        = modUser32.NewProc("DestroyWindow")
+	procMessageBoxW          = modUser32.NewProc("MessageBoxW")
+	procLoadImageW           = modUser32.NewProc("LoadImageW")
+	procSetWindowLongPtrW    = modUser32.NewProc("SetWindowLongPtrW")
+	procCallWindowProcW      = modUser32.NewProc("CallWindowProcW")
+	procFindWindowW          = modUser32.NewProc("FindWindowW")
+	procGetOpenFileNameW     = modComdlg32.NewProc("GetOpenFileNameW")
+	procCommDlgExtendedError = modComdlg32.NewProc("CommDlgExtendedError")
+
+	pickExeMu sync.Mutex
 )
 
 type point struct {
@@ -375,13 +380,19 @@ func confirmQuitDialog(hwnd uintptr) bool {
 
 // PickExeDialog opens a native Windows Open File dialog filtered to *.exe applications.
 func PickExeDialog(ownerHwnd uintptr) (string, error) {
+	if !pickExeMu.TryLock() {
+		return "", nil
+	}
+	defer pickExeMu.Unlock()
+
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+
 	fileBuf := make([]uint16, 32768)
-	// Filter string uses embedded NULs: "Приложения (*.exe)\0*.exe\0Все файлы (*.*)\0*.*\0\0"
+	// Filter string uses embedded NULs and trailing double-NUL:
+	// "Приложения (*.exe)\0*.exe\0Все файлы (*.*)\0*.*\0\0"
 	filterStr := "Приложения (*.exe)\x00*.exe\x00Все файлы (*.*)\x00*.*\x00\x00"
 	filterU16 := encodeMultiSZ(filterStr)
-
 	titleU16, _ := windows.UTF16PtrFromString("Выбери приложение (.exe)")
 
 	var ofn openFileNameW
@@ -395,8 +406,12 @@ func PickExeDialog(ownerHwnd uintptr) (string, error) {
 	ofn.Flags = ofnFileMustExist | ofnPathMustExist | ofnNoChangeDir
 
 	ret, _, _ := procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
+	runtime.KeepAlive(filterU16)
+	runtime.KeepAlive(titleU16)
+	runtime.KeepAlive(fileBuf)
+
 	if ret == 0 {
-		code, _, _ := modComdlg32.NewProc("CommDlgExtendedError").Call()
+		code, _, _ := procCommDlgExtendedError.Call()
 		if code != 0 {
 			return "", fmt.Errorf("Ошибка выбора файла Windows: 0x%X", code)
 		}
@@ -406,11 +421,11 @@ func PickExeDialog(ownerHwnd uintptr) (string, error) {
 }
 
 func encodeMultiSZ(s string) []uint16 {
-	out := make([]uint16, 0, len(s)+1)
-	for _, r := range s {
-		out = append(out, uint16(r))
-	}
+	out := utf16.Encode([]rune(s))
 	if len(out) == 0 || out[len(out)-1] != 0 {
+		out = append(out, 0)
+	}
+	if len(out) < 2 || out[len(out)-2] != 0 {
 		out = append(out, 0)
 	}
 	return out

@@ -23,16 +23,6 @@ var (
 	modShell32        = windows.NewLazySystemDLL("shell32.dll")
 	procIsUserAnAdmin = modShell32.NewProc("IsUserAnAdmin")
 	procShellExecuteW = modShell32.NewProc("ShellExecuteW")
-	ksRuleNames       = []string{
-		"SkrepaTunnel-KS-SingBox",
-		"SkrepaTunnel-KS-TUN",
-		"SkrepaTunnel-KS-DHCP",
-		"SkrepaTunnel-KS-LAN-TCP",
-		"SkrepaTunnel-KS-LAN-UDP",
-		"SkrepaTunnel-KS-LAN-ICMPv4",
-		"SkrepaTunnel-KS-LAN-ICMPv6",
-		"SkrepaTunnel-KS-Loopback",
-	}
 )
 
 func hideCmdWindow(cmd *exec.Cmd) {
@@ -325,31 +315,20 @@ func (c *SystemController) KillSwitchOn() error {
 	// Remove any previous SkrepaTunnel-KS-* rules before recreating
 	c.deleteAllKSRules()
 
-	rules := [][]string{
-		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-SingBox", "dir=out", "action=allow", "program=" + absSingbox, "profile=any", "enable=yes"},
-		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-TUN", "dir=out", "action=allow", "localip=172.19.0.1/30", "profile=any", "enable=yes"},
-		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-DHCP", "dir=out", "action=allow", "protocol=UDP", "localport=68", "remoteport=67", "profile=any", "enable=yes"},
-		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-LAN-TCP", "dir=out", "action=allow", "protocol=TCP", "remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,224.0.0.0/4,255.255.255.255,fe80::/10,fc00::/7,ff00::/8", "remoteport=1-52,54-65535", "profile=any", "enable=yes"},
-		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-LAN-UDP", "dir=out", "action=allow", "protocol=UDP", "remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,224.0.0.0/4,255.255.255.255,fe80::/10,fc00::/7,ff00::/8", "remoteport=1-52,54-65535", "profile=any", "enable=yes"},
-		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-LAN-ICMPv4", "dir=out", "action=allow", "protocol=icmpv4", "remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16", "profile=any", "enable=yes"},
-		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-LAN-ICMPv6", "dir=out", "action=allow", "protocol=icmpv6", "remoteip=fe80::/10,fc00::/7,ff00::/8", "profile=any", "enable=yes"},
-		{"advfirewall", "firewall", "add", "rule", "name=SkrepaTunnel-KS-Loopback", "dir=out", "action=allow", "remoteip=127.0.0.0/8", "profile=any", "enable=yes"},
-	}
-
-	for _, args := range rules {
-		if out, err := runNetsh(args...); err != nil {
+	for _, rule := range buildKillSwitchRules(absSingbox) {
+		if out, err := runNetsh(rule.netshAddArgs()...); err != nil {
 			c.deleteAllKSRules()
-			return fmt.Errorf("Ошибка правила Windows Firewall (%s): %s", strings.TrimPrefix(args[4], "name="), strings.SplitN(out, "\n", 2)[0])
+			return fmt.Errorf("Ошибка правила Windows Firewall (%s): %s", rule.Name, firstErrorLine(out, err))
 		}
 	}
 
 	if out, err := runNetsh("advfirewall", "set", "allprofiles", "state", "on"); err != nil {
 		c.deleteAllKSRules()
-		return fmt.Errorf("Не удалось включить Windows Firewall: %s", out)
+		return fmt.Errorf("Не удалось включить Windows Firewall: %s", firstErrorLine(out, err))
 	}
 	if out, err := runNetsh("advfirewall", "set", "allprofiles", "firewallpolicy", "blockinbound,blockoutbound"); err != nil {
 		c.deleteAllKSRules()
-		return fmt.Errorf("Не удалось применить политику Kill Switch: %s", out)
+		return fmt.Errorf("Не удалось применить политику Kill Switch: %s", firstErrorLine(out, err))
 	}
 
 	_ = writeJSONAtomic(c.paths.KSStatePath(), ksStateFile{Enabled: true, UpdatedAt: time.Now()}, 0o644)
@@ -378,7 +357,7 @@ func (c *SystemController) EmergencyOff() error {
 }
 
 func (c *SystemController) deleteAllKSRules() {
-	for _, name := range ksRuleNames {
+	for _, name := range killSwitchRuleNames() {
 		_, _ = runNetsh("advfirewall", "firewall", "delete", "rule", "name="+name)
 	}
 }

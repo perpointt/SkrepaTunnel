@@ -105,10 +105,10 @@ func requestExplicitQuit(hwnd uintptr, state *AppState, terminate func()) {
 
 // RunDesktopUI runs the native Windows WebView2 window + System Tray on the main OS thread.
 func RunDesktopUI(url string, state *AppState, paths AppPaths) (onElevate func() error, onPickExe func() (string, error), run func()) {
-	var mainHwnd uintptr
+	var mainHwnd atomic.Uintptr
 
 	onPickExe = func() (string, error) {
-		return PickExeDialog(mainHwnd)
+		return PickExeDialog(mainHwnd.Load())
 	}
 
 	onElevate = func() error {
@@ -167,24 +167,25 @@ func RunDesktopUI(url string, state *AppState, paths AppPaths) (onElevate func()
 		defer w.Destroy()
 
 		w.SetSize(880, 620, webview2.HintMin)
-		mainHwnd = uintptr(w.Window())
+		hwnd := uintptr(w.Window())
+		mainHwnd.Store(hwnd)
 
 		// Subclass HWND so WM_CLOSE hides to tray and WM_TRAYICON works seamlessly
 		cb := windows.NewCallback(subclassWndProc)
-		prevProc, _, _ := procSetWindowLongPtrW.Call(mainHwnd, ^uintptr(3), cb) // GWLP_WNDPROC = -4
+		prevProc, _, _ := procSetWindowLongPtrW.Call(hwnd, ^uintptr(3), cb) // GWLP_WNDPROC = -4
 		globalOrigWndProc = prevProc
 
 		globalTray = newTrayManager(
-			mainHwnd,
+			hwnd,
 			state,
-			func() { showAndFocusWindow(mainHwnd) },
+			func() { showAndFocusWindow(hwnd) },
 			func() {
-				requestExplicitQuit(mainHwnd, state, func() {
+				requestExplicitQuit(hwnd, state, func() {
 					w.Dispatch(func() {
 						if globalTray != nil {
 							globalTray.Remove()
 						}
-						_, _, _ = procDestroyWindow.Call(mainHwnd)
+						_, _, _ = procDestroyWindow.Call(hwnd)
 					})
 				})
 			},

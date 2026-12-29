@@ -1,5 +1,5 @@
 (() => {
-  const TOKEN = window.__SKREPA_VALUE__ || "";
+  const TOKEN = window.__SKREPA_TOKEN__ || "";
 
   const PROTOCOLS = {
     hysteria2: {
@@ -57,9 +57,24 @@
     return data;
   }
 
+  function ensureRulesDraft() {
+    if (!rulesDraft) {
+      rulesDraft = structuredClone(state?.rules || {});
+    }
+    rulesDraft.vpn_domains ??= [];
+    rulesDraft.vpn_domain_suffixes ??= [];
+    rulesDraft.vpn_domain_keywords ??= [];
+    rulesDraft.vpn_ip_cidrs ??= [];
+    rulesDraft.vpn_process_names ??= [];
+    rulesDraft.direct_domain_suffixes ??= [];
+    rulesDraft.direct_ip_cidrs ??= [];
+    rulesDraft.enabled_rule_sets ??= [];
+    return rulesDraft;
+  }
+
   function applySnapshot(snap) {
     state = snap;
-    // Keep event handlers and the rendered editor on the same draft across polls.
+    // Keep the open Rules editor bound to its active draft across background polls.
     if (!rulesDirty && snap.rules && (activeTab !== "rules" || !rulesDraft)) {
       rulesDraft = structuredClone(snap.rules);
     }
@@ -72,7 +87,7 @@
     el.textContent = text;
     el.className = "toast" + (isError ? " error" : "");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 4500);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), isError ? 7500 : 4500);
   }
 
   function esc(s) {
@@ -146,15 +161,16 @@
     if (!btn) return;
     const tab = btn.dataset.tab;
     if (tab === activeTab) return;
-    activeTab = tab;
-    document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-    render();
+    switchTab(tab);
     if (tab === "connections" && state?.status?.clash_api_up) refreshConnections();
     if (tab === "help") refreshLogs();
   });
 
   function switchTab(tab) {
     activeTab = tab;
+    if (tab === "rules" && !rulesDirty && state?.rules) {
+      rulesDraft = structuredClone(state.rules);
+    }
     document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     render();
   }
@@ -384,8 +400,7 @@
 
   // ==================== 2. RULES ====================
   function renderRules(root) {
-    if (!rulesDraft) rulesDraft = structuredClone(state.rules);
-    const r = rulesDraft;
+    const r = ensureRulesDraft();
     const busy = localBusy || state.is_busy;
 
     let bodyHtml = "";
@@ -557,17 +572,18 @@
       if (!raw) return;
       try {
         const res = await api("/api/rules/normalize", "POST", { input: raw });
+        const draft = ensureRulesDraft();
         if (res.kind === "ip") {
-          if (!r.vpn_ip_cidrs.includes(res.value)) {
-            r.vpn_ip_cidrs.unshift(res.value);
-            r.direct_ip_cidrs = (r.direct_ip_cidrs || []).filter((x) => x !== res.value);
+          if (!draft.vpn_ip_cidrs.includes(res.value)) {
+            draft.vpn_ip_cidrs.unshift(res.value);
+            draft.direct_ip_cidrs = draft.direct_ip_cidrs.filter((x) => x !== res.value);
             rulesDirty = true;
             showToast(`Добавлен IP ${res.value}. Нажми «Сохранить и применить».`);
           }
         } else if (res.value) {
-          if (!r.vpn_domain_suffixes.includes(res.value)) {
-            r.vpn_domain_suffixes.unshift(res.value);
-            r.direct_domain_suffixes = (r.direct_domain_suffixes || []).filter((x) => x !== res.value);
+          if (!draft.vpn_domain_suffixes.includes(res.value)) {
+            draft.vpn_domain_suffixes.unshift(res.value);
+            draft.direct_domain_suffixes = draft.direct_domain_suffixes.filter((x) => x !== res.value);
             rulesDirty = true;
           }
         }
@@ -587,8 +603,9 @@
     const addKwFn = () => {
       const kw = document.getElementById("newKeyword").value.trim().toLowerCase();
       if (!kw) return;
-      if (!r.vpn_domain_keywords.includes(kw)) {
-        r.vpn_domain_keywords.push(kw);
+      const draft = ensureRulesDraft();
+      if (!draft.vpn_domain_keywords.includes(kw)) {
+        draft.vpn_domain_keywords.push(kw);
         rulesDirty = true;
       }
       render();
@@ -597,38 +614,43 @@
     document.getElementById("newKeyword")?.addEventListener("keydown", (e) => { if (e.key === "Enter") addKwFn(); });
 
     const addProcess = (raw) => {
-      const name = (raw || "").trim();
+      const cleaned = String(raw || "").trim().replace(/^["']+|["']+$/g, "").trim();
+      const parts = cleaned.split(/[\\/]/);
+      const name = (parts[parts.length - 1] || "").trim();
       if (!name) return;
-      const names = rulesDraft.vpn_process_names ??= [];
-      if (names.some(p => p.toLowerCase() === name.toLowerCase())) {
+      const names = ensureRulesDraft().vpn_process_names;
+      if (names.some((p) => p.toLowerCase() === name.toLowerCase())) {
         showToast("Приложение уже в списке: " + name);
         return;
       }
       names.unshift(name);
       rulesDirty = true;
       render();
-      showToast("Добавлено: " + name + ". Нажмите «Сохранить и применить».");
+      showToast(`Добавлено: ${name}. Нажми «Сохранить и применить».`);
     };
     const addAppFn = () => addProcess(document.getElementById("newAppName").value);
     document.getElementById("btnAddApp")?.addEventListener("click", addAppFn);
     document.getElementById("newAppName")?.addEventListener("keydown", (e) => { if (e.key === "Enter") addAppFn(); });
-    document.getElementById("btnPickExe")?.addEventListener("click", async () => {
+    document.getElementById("btnPickExe")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
       try {
         const res = await api("/api/rules/pick-exe", "POST");
         addProcess(res.name);
       } catch (err) { showToast(err.message, true); }
+      finally { btn.disabled = false; }
     });
     const addDirectFn = async () => {
       const raw = document.getElementById("newDirectDomain").value.trim();
       if (!raw) return;
       try {
         const res = await api("/api/rules/normalize", "POST", { input: raw });
+        const draft = ensureRulesDraft();
         if (res.kind === "ip") {
-          r.direct_ip_cidrs = r.direct_ip_cidrs || [];
-          if (!r.direct_ip_cidrs.includes(res.value)) { r.direct_ip_cidrs.unshift(res.value); rulesDirty = true; }
+          if (!draft.direct_ip_cidrs.includes(res.value)) { draft.direct_ip_cidrs.unshift(res.value); rulesDirty = true; }
         } else if (res.value) {
-          r.direct_domain_suffixes = r.direct_domain_suffixes || [];
-          if (!r.direct_domain_suffixes.includes(res.value)) { r.direct_domain_suffixes.unshift(res.value); rulesDirty = true; }
+          if (!draft.direct_domain_suffixes.includes(res.value)) { draft.direct_domain_suffixes.unshift(res.value); rulesDirty = true; }
         }
         render();
       } catch (err) { showToast(err.message, true); }
@@ -648,23 +670,24 @@
     document.getElementById("rulesBody").addEventListener("click", (e) => {
       const btn = e.target.closest("button");
       if (!btn) return;
-      if (btn.dataset.delCidr) { r.vpn_ip_cidrs = r.vpn_ip_cidrs.filter((x) => x !== btn.dataset.delCidr); rulesDirty = true; render(); }
-      else if (btn.dataset.delSuffix) { r.vpn_domain_suffixes = r.vpn_domain_suffixes.filter((x) => x !== btn.dataset.delSuffix); rulesDirty = true; render(); }
-      else if (btn.dataset.delExact) { r.vpn_domains = r.vpn_domains.filter((x) => x !== btn.dataset.delExact); rulesDirty = true; render(); }
-      else if (btn.dataset.delKw) { r.vpn_domain_keywords = r.vpn_domain_keywords.filter((x) => x !== btn.dataset.delKw); rulesDirty = true; render(); }
-      else if (btn.dataset.delApp) { r.vpn_process_names = r.vpn_process_names.filter((x) => x !== btn.dataset.delApp); rulesDirty = true; render(); }
-      else if (btn.dataset.delDcidr) { r.direct_ip_cidrs = r.direct_ip_cidrs.filter((x) => x !== btn.dataset.delDcidr); rulesDirty = true; render(); }
-      else if (btn.dataset.delDdom) { r.direct_domain_suffixes = r.direct_domain_suffixes.filter((x) => x !== btn.dataset.delDdom); rulesDirty = true; render(); }
+      const draft = ensureRulesDraft();
+      if (btn.dataset.delCidr) { draft.vpn_ip_cidrs = draft.vpn_ip_cidrs.filter((x) => x !== btn.dataset.delCidr); rulesDirty = true; render(); }
+      else if (btn.dataset.delSuffix) { draft.vpn_domain_suffixes = draft.vpn_domain_suffixes.filter((x) => x !== btn.dataset.delSuffix); rulesDirty = true; render(); }
+      else if (btn.dataset.delExact) { draft.vpn_domains = draft.vpn_domains.filter((x) => x !== btn.dataset.delExact); rulesDirty = true; render(); }
+      else if (btn.dataset.delKw) { draft.vpn_domain_keywords = draft.vpn_domain_keywords.filter((x) => x !== btn.dataset.delKw); rulesDirty = true; render(); }
+      else if (btn.dataset.delApp) { draft.vpn_process_names = draft.vpn_process_names.filter((x) => x !== btn.dataset.delApp); rulesDirty = true; render(); }
+      else if (btn.dataset.delDcidr) { draft.direct_ip_cidrs = draft.direct_ip_cidrs.filter((x) => x !== btn.dataset.delDcidr); rulesDirty = true; render(); }
+      else if (btn.dataset.delDdom) { draft.direct_domain_suffixes = draft.direct_domain_suffixes.filter((x) => x !== btn.dataset.delDdom); rulesDirty = true; render(); }
     });
 
     document.getElementById("rulesBody").addEventListener("change", (e) => {
       const rsId = e.target.dataset.toggleRs;
       if (!rsId) return;
-      r.enabled_rule_sets = r.enabled_rule_sets || [];
+      const draft = ensureRulesDraft();
       if (e.target.checked) {
-        if (!r.enabled_rule_sets.includes(rsId)) r.enabled_rule_sets.push(rsId);
+        if (!draft.enabled_rule_sets.includes(rsId)) draft.enabled_rule_sets.push(rsId);
       } else {
-        r.enabled_rule_sets = r.enabled_rule_sets.filter((x) => x !== rsId);
+        draft.enabled_rule_sets = draft.enabled_rule_sets.filter((x) => x !== rsId);
       }
       rulesDirty = true;
       render();

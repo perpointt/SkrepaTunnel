@@ -1,8 +1,14 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -135,4 +141,147 @@ func TestConfigBuilderAndSingBoxCheck(t *testing.T) {
 		t.Fatalf("expected 4 profiles, got %d", pCount)
 	}
 	t.Logf("Validated sing-box 1.14 configs successfully (%d profiles, %d rule_sets, singbox=%q)", pCount, rsCount, singboxBin)
+}
+
+func TestHTTPHandlerTokenAndPickExe(t *testing.T) {
+	tmp := t.TempDir()
+	state := NewAppState(AppPaths{ExeDir: tmp, DataDir: tmp})
+	uiSubFS, err := fs.Sub(embeddedUI, "ui")
+	if err != nil {
+		t.Fatalf("fs.Sub ui: %v", err)
+	}
+
+	const testToken = "deadbeef0123456789abcdef"
+	var pickPath string
+	var pickErr error
+	handler := state.HTTPHandler(testToken, uiSubFS, nil, func() (string, error) {
+		return pickPath, pickErr
+	})
+
+	// 1. index.html must keep window.__SKREPA_TOKEN__ and inject the token into its string value.
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	wantSnippet := `window.__SKREPA_TOKEN__ = "` + testToken + `";`
+	if !strings.Contains(body, wantSnippet) {
+		t.Fatalf("GET / missing token assignment %q", wantSnippet)
+	}
+	if strings.Contains(body, uiTokenPlaceholder) {
+		t.Fatalf("GET / still contains unreplaced placeholder %q", uiTokenPlaceholder)
+	}
+
+	// 2. /api/state requires matching X-Skrepa-Token.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("GET /api/state without token = %d, want 403", rec.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	req.Header.Set("X-Skrepa-Token", testToken)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/state with token = %d, want 200", rec.Code)
+	}
+
+	// 3. /api/rules/pick-exe validates .exe and handles Windows paths & cancel.
+	pickCases := []struct {
+		name     string
+		path     string
+		wantCode int
+		wantName string
+	}{
+		{"cancel", "", http.StatusOK, ""},
+		{"valid_windows_path", `C:\Program Files\Telegram Desktop\Telegram.exe`, http.StatusOK, "Telegram.exe"},
+		{"valid_upper_ext", `D:\Apps\CURSOR.EXE`, http.StatusOK, "CURSOR.EXE"},
+		{"reject_txt", `C:\Users\me\notes.txt`, http.StatusBadRequest, ""},
+		{"reject_bare_ext", `C:\Users\me\.exe`, http.StatusBadRequest, ""},
+	}
+	for _, tc := range pickCases {
+		t.Run(tc.name, func(t *testing.T) {
+			pickPath = tc.path
+			pickErr = nil
+			req := httptest.NewRequest(http.MethodPost, "/api/rules/pick-exe", nil)
+			req.Header.Set("X-Skrepa-Token", testToken)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d (body=%s)", rec.Code, tc.wantCode, rec.Body.String())
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("invalid JSON response: %v", err)
+			}
+			if tc.wantCode == http.StatusOK {
+				if got, _ := resp["name"].(string); got != tc.wantName {
+					t.Fatalf("name = %q, want %q", got, tc.wantName)
+				}
+			} else if msg, _ := resp["error"].(string); msg == "" {
+				t.Fatalf("expected non-empty error message")
+			}
+		})
+	}
+}
+
+func TestKillSwitchRulesAndErrorFormatting(t *testing.T) {
+	rules := buildKillSwitchRules(`C:\SkrepaTunnel\bin\sing-box.exe`)
+	names := killSwitchRuleNames()
+	if len(rules) != len(names) || len(rules) == 0 {
+		t.Fatalf("rule/name count mismatch: %d vs %d", len(rules), len(names))
+	}
+
+	seen := map[string]bool{}
+	for i, r := range rules {
+		if r.Name == "" || seen[r.Name] {
+			t.Fatalf("invalid or duplicate rule name %q", r.Name)
+		}
+		seen[r.Name] = true
+		if names[i] != r.Name {
+			t.Fatalf("killSwitchRuleNames()[%d] = %q, want %q", i, names[i], r.Name)
+		}
+		joined := strings.Join(r.netshAddArgs(), " ")
+		if !strings.Contains(joined, "name="+r.Name) {
+			t.Fatalf("netsh args missing name=%s: %s", r.Name, joined)
+		}
+		if strings.Contains(joined, "255.255.255.255/32") {
+			t.Fatalf("rule %s must not contain 255.255.255.255/32", r.Name)
+		}
+		if strings.Contains(joined, "::1") {
+			t.Fatalf("rule %s must not contain ::1 (rejected by Windows Firewall)", r.Name)
+		}
+	}
+
+	if got := firstErrorLine("\r\n  Недопустимый параметр.\r\n\r\nИспользование: add rule ...", errors.New("exit 1")); got != "Недопустимый параметр." {
+		t.Fatalf("firstErrorLine got %q", got)
+	}
+	if got := firstErrorLine("   \r\n  ", errors.New("exit status 1")); got != "exit status 1" {
+		t.Fatalf("firstErrorLine fallback got %q", got)
+	}
+}
+
+func TestNormalizeProcessNames(t *testing.T) {
+	got, changed := normalizeProcessNames([]string{
+		`  "C:\Program Files\Telegram\Telegram.exe" `,
+		"telegram.exe",
+		"Cursor.exe",
+		"",
+		"   ",
+		"/usr/bin/Discord.exe",
+	})
+	if !changed {
+		t.Fatalf("expected changed=true")
+	}
+	want := []string{"Telegram.exe", "Cursor.exe", "Discord.exe"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
 }

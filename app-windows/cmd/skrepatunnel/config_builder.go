@@ -220,7 +220,45 @@ func MigrateStrayIPs(cfg *VpnRulesConfig) bool {
 	}
 	cfg.DirectDomainSuffixes = keptDirectSuffixes
 
+	if normalized, normChanged := normalizeProcessNames(cfg.VpnProcessNames); normChanged {
+		cfg.VpnProcessNames = normalized
+		changed = true
+	}
+
 	return changed
+}
+
+func cleanProcessName(raw string) string {
+	name := strings.TrimSpace(raw)
+	name = strings.TrimSpace(strings.Trim(name, `"'`))
+	if idx := strings.LastIndexAny(name, `\/`); idx >= 0 {
+		name = strings.TrimSpace(name[idx+1:])
+	}
+	return name
+}
+
+func normalizeProcessNames(entries []string) ([]string, bool) {
+	out := make([]string, 0, len(entries))
+	seen := make(map[string]bool, len(entries))
+	changed := false
+	for _, raw := range entries {
+		name := cleanProcessName(raw)
+		if name == "" {
+			changed = true
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			changed = true
+			continue
+		}
+		if name != raw {
+			changed = true
+		}
+		seen[key] = true
+		out = append(out, name)
+	}
+	return out, changed
 }
 
 // BuildConfigs generates validated sing-box 1.14 client-config.json and client-socks-test.json.
@@ -429,8 +467,8 @@ func BuildConfigs(paths AppPaths, directDNSIP string, singboxBin string) (profil
 	if len(effectiveVpnIpCidrs) > 0 {
 		routeRules = append(routeRules, map[string]any{"ip_cidr": effectiveVpnIpCidrs, "outbound": "proxy-select"})
 	}
-	if len(rules.VpnProcessNames) > 0 {
-		routeRules = append(routeRules, map[string]any{"process_name": rules.VpnProcessNames, "outbound": "proxy-select"})
+	if effectiveProcs, _ := normalizeProcessNames(rules.VpnProcessNames); len(effectiveProcs) > 0 {
+		routeRules = append(routeRules, map[string]any{"process_name": effectiveProcs, "outbound": "proxy-select"})
 	}
 	if len(allSetTags) > 0 {
 		routeRules = append(routeRules, map[string]any{"rule_set": allSetTags, "outbound": "proxy-select"})
