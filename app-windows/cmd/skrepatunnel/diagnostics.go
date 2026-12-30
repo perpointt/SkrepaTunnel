@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -8,12 +9,31 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 // CheckExitIP determines the visible external IP and metadata using ipify + ip-api.
 func CheckExitIP() (*IpCheckResult, error) {
@@ -29,9 +49,11 @@ func CheckExitIP() (*IpCheckResult, error) {
 		return nil, err
 	}
 	ip := strings.TrimSpace(string(ipBytes))
-	if ip == "" || resp.StatusCode != http.StatusOK {
+	parsedIP, parseErr := netip.ParseAddr(ip)
+	if resp.StatusCode != http.StatusOK || parseErr != nil {
 		return nil, fmt.Errorf("не удалось определить внешний IP")
 	}
+	ip = parsedIP.Unmap().String()
 
 	res := &IpCheckResult{
 		IP:        ip,
@@ -40,6 +62,7 @@ func CheckExitIP() (*IpCheckResult, error) {
 		CheckedAt: time.Now(),
 	}
 
+	gotMeta := false
 	metaResp, err := client.Get("http://ip-api.com/json/" + ip + "?fields=status,country,city,isp,org,as,proxy,hosting")
 	if err == nil {
 		defer metaResp.Body.Close()
@@ -54,6 +77,7 @@ func CheckExitIP() (*IpCheckResult, error) {
 			Hosting bool   `json:"hosting"`
 		}
 		if json.NewDecoder(metaResp.Body).Decode(&obj) == nil && obj.Status == "success" {
+			gotMeta = true
 			if obj.Country != "" {
 				res.Country = obj.Country
 			}
@@ -66,6 +90,26 @@ func CheckExitIP() (*IpCheckResult, error) {
 			res.ASN = obj.AS
 			res.IsProxy = obj.Proxy
 			res.IsHosting = obj.Hosting
+		}
+	}
+	if !gotMeta {
+		if fbResp, err2 := client.Get("https://ipinfo.io/" + ip + "/json"); err2 == nil {
+			defer fbResp.Body.Close()
+			var fb struct {
+				Country string `json:"country"`
+				City    string `json:"city"`
+				Org     string `json:"org"`
+			}
+			if json.NewDecoder(fbResp.Body).Decode(&fb) == nil {
+				if fb.Country != "" {
+					res.Country = fb.Country
+				}
+				res.City = fb.City
+				if fb.Org != "" {
+					res.ISP = fb.Org
+					res.ASN = fb.Org
+				}
+			}
 		}
 	}
 
@@ -81,7 +125,7 @@ func RunTransportTests(paths AppPaths, pf ProfilesFile) string {
 		return fmt.Sprintf("ERROR: sing-box не найден по пути %s", paths.Singbox)
 	}
 
-	if _, _, err := BuildConfigs(paths, "", paths.Singbox); err != nil {
+	if _, err := BuildTestConfigOnly(paths, paths.Singbox); err != nil {
 		return fmt.Sprintf("ERROR: ошибка сборки тестового конфига: %v", err)
 	}
 
@@ -100,7 +144,7 @@ func RunTransportTests(paths AppPaths, pf ProfilesFile) string {
 
 	cmd := exec.Command(paths.Singbox, "run", "-c", paths.TestCfgPath())
 	hideCmdWindow(cmd)
-	var stderrBuf strings.Builder
+	var stderrBuf syncBuffer
 	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {
 		return fmt.Sprintf("ERROR: не удалось запустить sing-box для теста: %v", err)

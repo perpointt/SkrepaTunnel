@@ -124,6 +124,7 @@ type ServerProfile struct {
 	ServerPorts      string `json:"server_ports"`
 	HopInterval      string `json:"hop_interval"`
 	SNI              string `json:"sni"`
+	TransportHost    string `json:"transport_host,omitempty"`
 	Password         string `json:"password"`
 	ObfsPassword     string `json:"obfs_password"`
 	UUID             string `json:"uuid"`

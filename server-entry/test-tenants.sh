@@ -49,7 +49,7 @@ if ! kill -0 "$SB_PID" 2>/dev/null; then
 fi
 
 python3 - "$MAP" "$CHECK_SPEED" <<'PY'
-import json, subprocess, sys
+import ipaddress, json, subprocess, sys
 
 data = json.load(open(sys.argv[1]))
 check_speed = sys.argv[2] == "1"
@@ -58,11 +58,18 @@ entries = data.get("entries", [])
 tenant_ips = {}
 failures = 0
 
+def is_ip_literal(val: str) -> bool:
+    try:
+        ipaddress.ip_address(val)
+        return True
+    except ValueError:
+        return False
+
 for e in entries:
     tid = e["tenant_id"]
     name = e["name"]
     port = e["port"]
-    expected = e.get("expected_server", "")
+    expected = e.get("expected_server", "").strip()
     proto = e["protocol"]
     proxy = f"127.0.0.1:{port}"
 
@@ -74,9 +81,11 @@ for e in entries:
             stderr=subprocess.STDOUT,
         ).strip()
         note = ""
-        if proto == "vless_reality" or (expected and ip == expected):
-            note = " [MATCHES EXIT]" if ip == expected else f" [MISMATCH expected {expected}]"
-            if expected and ip != expected:
+        if expected and (proto == "vless_reality" or is_ip_literal(expected)):
+            if ip == expected:
+                note = " [MATCHES EXIT]"
+            else:
+                note = f" [MISMATCH expected {expected}]"
                 failures += 1
         print(f"  Exit IP: {ip}{note}")
         tenant_ips.setdefault(tid, set()).add(ip)

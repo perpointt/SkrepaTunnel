@@ -1,12 +1,14 @@
 {
   "vpn_process_names" : [
-    "Telegram",
-    "Antigravity"
+    "Telegram"
   ],
   "vpn_domains" : [
-    "bogdanovmedia.ru"
+
   ],
   "direct_domain_suffixes" : [
+
+  ],
+  "direct_ip_cidrs" : [
 
   ],
   "vpn_ip_cidrs" : [
@@ -18,7 +20,7 @@
     "91.108.56.0/22",
     "149.154.160.0/20"
   ],
-  "_comment" : "Редактируемый список сайтов и приложений, которые ВСЕГДА идут через европейский Static ISP IP. Всё остальное идёт напрямую через Билайн.",
+  "_comment" : "Редактируемый список сайтов, IP и приложений, которые ВСЕГДА идут через VPN. Всё остальное идёт напрямую через провайдера.",
   "enabled_rule_sets" : [
     "geosite-openai",
     "geosite-anthropic",
@@ -88,6 +90,7 @@
     "ifconfig.co",
     "ipify.org",
     "ipinfo.io",
+    "ip-api.com",
     "cleanip.io",
     "dnsleak.dev",
     "speedtest.net",

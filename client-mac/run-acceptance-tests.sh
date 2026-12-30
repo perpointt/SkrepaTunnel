@@ -64,13 +64,15 @@ STATUS3=$(sudo -n "$CTL" status)
 log "Status: $STATUS3"
 
 # Temporarily suspend ERR trap because non-zero exit codes here mean PASS (blocked by PF!)
+ROUTER_DNS=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("direct_dns") or "")' "$STATUS3" 2>/dev/null || true)
+[[ -z "$ROUTER_DNS" ]] && ROUTER_DNS="1.1.1.1"
 trap - ERR
 set +e
 curl -sS --max-time 4 https://api.ipify.org >/dev/null 2>&1
 RC_IP=$?
 curl -sS --max-time 4 https://ya.ru -o /dev/null 2>&1
 RC_RU=$?
-LEAK_DNS=$(dig +short +time=2 +tries=1 @192.168.0.1 claude.ai 2>&1)
+LEAK_DNS=$(dig +short +time=2 +tries=1 "@${ROUTER_DNS}" claude.ai 2>&1)
 RC_DNS=$?
 set -e
 trap safety_recover ERR

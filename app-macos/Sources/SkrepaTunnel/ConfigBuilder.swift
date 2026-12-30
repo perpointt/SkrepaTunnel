@@ -41,7 +41,7 @@ enum ConfigBuilder {
                     vpnDomainSuffixes: [
                         "openai.com", "chatgpt.com", "claude.ai", "anthropic.com",
                         "github.com", "youtube.com", "reddit.com", "t.me", "telegram.org",
-                        "ipify.org", "ipinfo.io", "cleanip.io", "speedtest.net", "ooklaserver.net",
+                        "ipify.org", "ipinfo.io", "ip-api.com", "cleanip.io", "speedtest.net", "ooklaserver.net",
                     ],
                     vpnDomainKeywords: ["speedtest"],
                     vpnIpCidrs: [
@@ -77,10 +77,7 @@ enum ConfigBuilder {
         if !fm.fileExists(atPath: secretsPath) {
             let secret = randomHex(byteCount: 24)
             let obj: [String: String] = ["clash_secret": secret]
-            if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) {
-                try? data.write(to: URL(fileURLWithPath: secretsPath), options: .atomic)
-                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: secretsPath)
-            }
+            try? writeSecretJSON(obj, to: secretsPath)
         }
 
         // 4. Create empty profiles.json if missing (zero hardcoded personal servers!)
@@ -91,8 +88,7 @@ enum ConfigBuilder {
             enc.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
             if var data = try? enc.encode(empty) {
                 data.append(0x0A)
-                try? data.write(to: URL(fileURLWithPath: profilesPath), options: .atomic)
-                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: profilesPath)
+                try? writeSecretData(data, to: profilesPath)
             }
         }
     }
@@ -108,16 +104,19 @@ enum ConfigBuilder {
     static func buildConfigs(
         dataDir: String = AppPaths.dataDir,
         directDnsIP: String? = nil,
-        singboxPath: String = AppPaths.resolvedSingboxBinary
+        singboxPath: String = AppPaths.resolvedSingboxBinary,
+        outClientOverride: String? = nil,
+        outTestOverride: String? = nil,
+        cacheDbOverride: String? = nil
     ) throws -> (profilesCount: Int, ruleSetsCount: Int) {
         let fm = FileManager.default
         let profilesPath = "\(dataDir)/secrets/profiles.json"
         let secretsPath = "\(dataDir)/secrets/server-secrets.json"
         let rulesPath = "\(dataDir)/vpn-rules.json"
         let rulesetsDir = "\(dataDir)/rulesets"
-        let cacheDbPath = "\(dataDir)/cache/sing-box-cache.db"
-        let outClient = "\(dataDir)/secrets/client-config.json"
-        let outTest = "\(dataDir)/secrets/client-socks-test.json"
+        let cacheDbPath = (cacheDbOverride?.isEmpty == false) ? cacheDbOverride! : "\(dataDir)/cache/sing-box-cache.db"
+        let outClient = (outClientOverride?.isEmpty == false) ? outClientOverride! : "\(dataDir)/secrets/client-config.json"
+        let outTest = (outTestOverride?.isEmpty == false) ? outTestOverride! : "\(dataDir)/secrets/client-socks-test.json"
 
         let profilesData = try Data(contentsOf: URL(fileURLWithPath: profilesPath))
         let profilesFile = try JSONDecoder().decode(ProfilesFile.self, from: profilesData)
@@ -241,6 +240,9 @@ enum ConfigBuilder {
             if !rules.vpnDomainKeywords.isEmpty { r["domain_keyword"] = rules.vpnDomainKeywords }
             dnsRules.append(r)
         }
+        if !rules.vpnProcessNames.isEmpty {
+            dnsRules.append(["process_name": rules.vpnProcessNames, "server": "dns-vpn"])
+        }
         if !domainSetTags.isEmpty {
             dnsRules.append(["rule_set": domainSetTags, "server": "dns-vpn"])
         }
@@ -249,7 +251,6 @@ enum ConfigBuilder {
         var routeRules: [[String: Any]] = [
             ["port": 53, "action": "hijack-dns"],
             ["ip_is_private": true, "outbound": "direct"],
-            ["network": "udp", "port": 443, "action": "reject"],
             ["action": "sniff", "timeout": "100ms"],
         ]
 
@@ -259,6 +260,25 @@ enum ConfigBuilder {
         if !effectiveDirectIpCidrs.isEmpty {
             routeRules.append(["ip_cidr": effectiveDirectIpCidrs, "outbound": "direct"])
         }
+
+        // Reject QUIC (UDP 443) only for VPN-bound targets so direct sites retain HTTP/3
+        if !effectiveVpnDomains.isEmpty || !effectiveVpnDomainSuffixes.isEmpty || !rules.vpnDomainKeywords.isEmpty {
+            var q: [String: Any] = ["network": "udp", "port": 443, "action": "reject"]
+            if !effectiveVpnDomains.isEmpty { q["domain"] = effectiveVpnDomains }
+            if !effectiveVpnDomainSuffixes.isEmpty { q["domain_suffix"] = effectiveVpnDomainSuffixes }
+            if !rules.vpnDomainKeywords.isEmpty { q["domain_keyword"] = rules.vpnDomainKeywords }
+            routeRules.append(q)
+        }
+        if !effectiveVpnIpCidrs.isEmpty {
+            routeRules.append(["network": "udp", "port": 443, "ip_cidr": effectiveVpnIpCidrs, "action": "reject"])
+        }
+        if !rules.vpnProcessNames.isEmpty {
+            routeRules.append(["network": "udp", "port": 443, "process_name": rules.vpnProcessNames, "action": "reject"])
+        }
+        if !allSetTags.isEmpty {
+            routeRules.append(["network": "udp", "port": 443, "rule_set": allSetTags, "action": "reject"])
+        }
+
         if !effectiveVpnDomains.isEmpty || !effectiveVpnDomainSuffixes.isEmpty || !rules.vpnDomainKeywords.isEmpty {
             var m: [String: Any] = ["outbound": "proxy-select"]
             if !effectiveVpnDomains.isEmpty { m["domain"] = effectiveVpnDomains }
@@ -357,7 +377,7 @@ enum ConfigBuilder {
         try writeSecretJSON(clientCfg, to: outClient)
         try writeSecretJSON(testCfg, to: outTest)
 
-        // Validate both configs with sing-box check
+        // Validate both configs with sing-box check (drain stderr BEFORE waitUntilExit to avoid pipe deadlock)
         if fm.isExecutableFile(atPath: singboxPath) {
             for (label, path) in [("client-config.json", outClient), ("client-socks-test.json", outTest)] {
                 let proc = Process()
@@ -365,10 +385,12 @@ enum ConfigBuilder {
                 proc.arguments = ["check", "-c", path]
                 let errPipe = Pipe()
                 proc.standardError = errPipe
+                proc.standardOutput = FileHandle.nullDevice
                 try proc.run()
+                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
                 proc.waitUntilExit()
                 if proc.terminationStatus != 0 {
-                    let errStr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    let errStr = String(data: errData, encoding: .utf8) ?? ""
                     throw NSError(domain: "SkrepaTunnel", code: 2, userInfo: [
                         NSLocalizedDescriptionKey: "Ошибка проверки \(label): \(errStr)"
                     ])
@@ -425,6 +447,7 @@ enum ConfigBuilder {
             ]
 
         case "vless_httpupgrade":
+            let tHost = p.transportHost.trimmingCharacters(in: .whitespacesAndNewlines)
             return [
                 "type": "vless",
                 "tag": p.id,
@@ -433,7 +456,7 @@ enum ConfigBuilder {
                 "uuid": p.uuid,
                 "transport": [
                     "type": "httpupgrade",
-                    "host": sni,
+                    "host": tHost.isEmpty ? sni : tHost,
                     "path": p.path.isEmpty ? "/" : p.path,
                 ],
                 "tls": [
@@ -474,8 +497,43 @@ enum ConfigBuilder {
     private static func writeSecretJSON(_ obj: [String: Any], to path: String) throws {
         var data = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .withoutEscapingSlashes])
         data.append(0x0A)
-        try data.write(to: URL(fileURLWithPath: path), options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        try writeSecretData(data, to: path)
+    }
+
+    /// Creates a temp file with mode 0600 from birth and atomically renames it into place (zero 0644 TOCTOU window).
+    static func writeSecretData(_ data: Data, to path: String) throws {
+        let tmpPath = "\(path).tmp.\(ProcessInfo.processInfo.processIdentifier)"
+        let fd = open(tmpPath, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var writeErr: Error?
+        data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var remaining = rawBuf.count
+            var offset = 0
+            while remaining > 0 {
+                let n = Darwin.write(fd, base.advanced(by: offset), remaining)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    writeErr = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                    return
+                }
+                remaining -= n
+                offset += n
+            }
+        }
+        _ = Darwin.fchmod(fd, 0o600)
+        _ = Darwin.close(fd)
+        if let err = writeErr {
+            _ = Darwin.unlink(tmpPath)
+            throw err
+        }
+        if Darwin.rename(tmpPath, path) != 0 {
+            let code = errno
+            _ = Darwin.unlink(tmpPath)
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
     }
 
     // MARK: - CLI Entrypoint (invoked by skrepa-ctl without Python)
@@ -484,6 +542,9 @@ enum ConfigBuilder {
         var dataDir = AppPaths.dataDir
         var directDns: String? = nil
         var singbox = AppPaths.resolvedSingboxBinary
+        var outClient: String? = nil
+        var outTest: String? = nil
+        var cacheDb: String? = nil
         var mode = "build"
 
         var i = 1
@@ -499,6 +560,12 @@ enum ConfigBuilder {
                 if i + 1 < arguments.count { directDns = arguments[i + 1]; i += 1 }
             case "--singbox":
                 if i + 1 < arguments.count { singbox = arguments[i + 1]; i += 1 }
+            case "--out-client":
+                if i + 1 < arguments.count { outClient = arguments[i + 1]; i += 1 }
+            case "--out-test":
+                if i + 1 < arguments.count { outTest = arguments[i + 1]; i += 1 }
+            case "--cache-db":
+                if i + 1 < arguments.count { cacheDb = arguments[i + 1]; i += 1 }
             default:
                 break
             }
@@ -518,8 +585,17 @@ enum ConfigBuilder {
         }
 
         do {
-            bootstrapDataDirectory(at: dataDir)
-            let res = try buildConfigs(dataDir: dataDir, directDnsIP: directDns, singboxPath: singbox)
+            if outClient == nil && outTest == nil {
+                bootstrapDataDirectory(at: dataDir)
+            }
+            let res = try buildConfigs(
+                dataDir: dataDir,
+                directDnsIP: directDns,
+                singboxPath: singbox,
+                outClientOverride: outClient,
+                outTestOverride: outTest,
+                cacheDbOverride: cacheDb
+            )
             print("OK: sing-box configs validated (\(res.profilesCount) profiles, \(res.ruleSetsCount) rule_sets)")
             return 0
         } catch {

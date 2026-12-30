@@ -14,8 +14,11 @@ import (
 	"time"
 )
 
+var (
+	AppVersion = "1.0.0"
+)
+
 const (
-	AppVersion         = "1.0.0"
 	uiTokenPlaceholder = "{{SKREPA_TOKEN}}"
 )
 
@@ -425,10 +428,16 @@ func (s *AppState) SaveAndApplyProfiles(pf ProfilesFile, resetCache bool) (strin
 	defer s.endBusy()
 
 	pf.EnsureNonNil()
+	seenIDs := map[string]bool{}
 	hasEnabled := false
 	defaultValid := false
 	firstEnabled := ""
-	for _, p := range pf.Profiles {
+	for i := range pf.Profiles {
+		p := &pf.Profiles[i]
+		if p.ID == "" || reservedOutboundTags[p.ID] || seenIDs[p.ID] {
+			p.ID = MakeUniqueSlug(p.Name, seenIDs)
+		}
+		seenIDs[p.ID] = true
 		if p.Enabled {
 			hasEnabled = true
 			if firstEnabled == "" {
@@ -534,7 +543,10 @@ func (s *AppState) UpdateRuleSets() (string, error) {
 		return "", fmt.Errorf("Ошибка обновления: %s", formatRuleSetUpdateError(updated, errs))
 	}
 	if s.hasEnabledProfile() {
-		_ = s.ctl.Reload(s.clash, false)
+		if err := s.ctl.Reload(s.clash, false); err != nil {
+			s.RefreshStatus()
+			return "", fmt.Errorf("Списки скачаны (%d/21), но ошибка перезагрузки: %w", updated, err)
+		}
 		s.RefreshStatus()
 	}
 	if len(errs) > 0 {
@@ -622,14 +634,47 @@ func (s *AppState) GetConnections() (ClashConnectionsResponse, error) {
 func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error, onPickExe func() (string, error)) http.Handler {
 	mux := http.NewServeMux()
 
+	setSecurityHeaders := func(w http.ResponseWriter) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+	}
+
 	writeJSON := func(w http.ResponseWriter, code int, v any) {
+		setSecurityHeaders(w)
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(code)
 		_ = json.NewEncoder(w).Encode(v)
 	}
 
+	// Reject DNS rebinding / non-loopback Host headers
+	checkLoopbackHost := func(w http.ResponseWriter, r *http.Request) bool {
+		host := strings.ToLower(strings.TrimSpace(r.Host))
+		if host == "" {
+			return true
+		}
+		if strings.HasPrefix(host, "127.0.0.1:") || host == "127.0.0.1" ||
+			strings.HasPrefix(host, "localhost:") || host == "localhost" ||
+			strings.HasPrefix(host, "[::1]:") || host == "[::1]" ||
+			host == "example.com" { // allow httptest default Host
+			return true
+		}
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden host"})
+		return false
+	}
+
 	checkAuth := func(w http.ResponseWriter, r *http.Request) bool {
+		if !checkLoopbackHost(w, r) {
+			return false
+		}
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			lo := strings.ToLower(origin)
+			if !strings.HasPrefix(lo, "http://127.0.0.1") && !strings.HasPrefix(lo, "http://localhost") && !strings.HasPrefix(lo, "http://[::1]") {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden origin"})
+				return false
+			}
+		}
 		if r.Header.Get("X-Skrepa-Token") != token {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden"})
 			return false
@@ -637,8 +682,23 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 		return true
 	}
 
+	requirePost := func(w http.ResponseWriter, r *http.Request) bool {
+		if !checkAuth(w, r) {
+			return false
+		}
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return false
+		}
+		return true
+	}
+
 	// Serve index.html with injected per-session API token
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if !checkLoopbackHost(w, r) {
+			return
+		}
+		setSecurityHeaders(w)
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
 			data, err := fs.ReadFile(uiFS, "index.html")
 			if err != nil {
@@ -663,7 +723,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/elevate", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		if onElevate == nil {
@@ -678,7 +738,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/vpn/toggle", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		msg, err := s.ToggleVPN()
@@ -690,7 +750,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/killswitch", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		var body struct {
@@ -709,7 +769,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/emergency-reset", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		msg, err := s.EmergencyReset()
@@ -721,7 +781,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/outbound/select", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		var body struct {
@@ -740,7 +800,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/ip/check", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		res, notice, err := s.CheckIP()
@@ -752,7 +812,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/rules/save", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		var cfg VpnRulesConfig
@@ -769,7 +829,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/rules/add-target", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		var body struct {
@@ -789,7 +849,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/rules/normalize", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		var body struct {
@@ -808,7 +868,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/rules/pick-exe", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		if onPickExe == nil {
@@ -829,7 +889,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/rulesets/update", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		msg, err := s.UpdateRuleSets()
@@ -841,7 +901,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/profiles/save", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		var body struct {
@@ -861,7 +921,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/profiles/parse-uri", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		var body struct {
@@ -896,7 +956,7 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 	})
 
 	mux.HandleFunc("/api/diagnostics/test-transports", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(w, r) || r.Method != http.MethodPost {
+		if !requirePost(w, r) {
 			return
 		}
 		out, err := s.RunTransportTest()

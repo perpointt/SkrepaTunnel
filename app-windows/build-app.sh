@@ -29,7 +29,22 @@ if [[ ! -f "$WINTUN_ZIP" ]]; then
     curl -fsSL --max-time 30 -o "$WINTUN_ZIP" "https://web.archive.org/web/20240101000000id_/https://www.wintun.net/builds/wintun-0.14.1.zip"
 fi
 
-echo "=== 1. Verifying wintun-0.14.1.zip SHA-256 ==="
+echo "=== 1. Verifying sing-box & wintun SHA-256 ==="
+if [[ "$SINGBOX_VERSION" == "1.14.4" ]]; then
+  EXPECTED_SINGBOX_SHA="${SINGBOX_SHA256:-99185d75d314a07dbba4a130c8ad986cbeb629a07927975636b341ca61f991df}"
+else
+  EXPECTED_SINGBOX_SHA="${SINGBOX_SHA256:-}"
+fi
+if [[ -n "$EXPECTED_SINGBOX_SHA" ]]; then
+  ACTUAL_SINGBOX_SHA="$(shasum -a 256 "$SINGBOX_ZIP" | awk '{print $1}')"
+  if [[ "$ACTUAL_SINGBOX_SHA" != "$EXPECTED_SINGBOX_SHA" ]]; then
+    echo "ERROR: sing-box-${SINGBOX_VERSION}-windows-amd64.zip SHA-256 mismatch!" >&2
+    echo "  expected: $EXPECTED_SINGBOX_SHA" >&2
+    echo "  actual:   $ACTUAL_SINGBOX_SHA" >&2
+    exit 1
+  fi
+fi
+
 EXPECTED_WINTUN_SHA="07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
 ACTUAL_WINTUN_SHA="$(shasum -a 256 "$WINTUN_ZIP" | awk '{print $1}')"
 if [[ "$ACTUAL_WINTUN_SHA" != "$EXPECTED_WINTUN_SHA" ]]; then
@@ -50,7 +65,7 @@ echo "=== 3. Cross-compiling SkrepaTunnel.exe (GOOS=windows GOARCH=amd64 CGO_ENA
 (
   cd "$APP_DIR"
   GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
-    go build -trimpath -ldflags="-H=windowsgui -s -w" \
+    go build -trimpath -ldflags="-H=windowsgui -s -w -X main.AppVersion=${VERSION}" \
     -o "$BUILD_OUT/SkrepaTunnel.exe" \
     ./cmd/skrepatunnel
 )
@@ -99,17 +114,17 @@ SkrepaTunnel v${VERSION} (Windows x64)
 =====================================
 
 Быстрый старт:
-1. Распакуй ВСЮ папку целиком (например, в C:\SkrepaTunnel\) — рядом с SkrepaTunnel.exe должны лежать папки bin\, defaults\ и rulesets\.
-2. Запусти SkrepaTunnel.exe.
-3. Нажми «Настроить систему» (подтверди окно UAC Windows — права администратора нужны для Wintun VPN-адаптера и Kill Switch).
-4. Перейди во вкладку «Серверы» -> «Импорт по ссылке» (hy2://, vless://, anytls://) или добавь сервер вручную.
-5. Нажми «Включить VPN»!
+1. Запусти SkrepaTunnel (из меню «Пуск», с рабочего стола или из папки установки).
+2. Нажми «Настроить систему» (подтверди окно UAC Windows — права администратора нужны для Wintun VPN-адаптера и Kill Switch).
+3. Перейди во вкладку «Серверы» -> «Импорт по ссылке» (hy2://, vless://, anytls://) или добавь сервер вручную.
+4. Нажми «Включить VPN»!
 
 Закрытие окна сворачивает приложение в системный трей (рядом с часами), VPN продолжает работать.
 Для полного выхода нажми правой кнопкой по иконке в трее -> «Выйти».
 
 Аварийное восстановление сети (если пропал интернет):
-Запусти emergency-reset.bat от имени администратора.
+Запусти emergency-reset.bat от имени администратора (лежит рядом с SkrepaTunnel.exe)
+или выполни в терминале администратора: SkrepaTunnel.exe --emergency-off
 
 Данные и профили хранятся в: %APPDATA%\SkrepaTunnel\
 EOF

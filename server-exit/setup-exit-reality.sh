@@ -71,7 +71,9 @@ fi
 if [[ "$SKIP_HARDENING" != "1" ]]; then
   echo "=== 4. Harden SSH (key-only) & enable fail2ban ==="
   if [[ -s /root/.ssh/authorized_keys ]]; then
-    cat > /etc/ssh/sshd_config.d/99-vpn-hardening.conf <<'EOF'
+    # Prefix 00- ensures first-match wins ahead of cloud-init (e.g. 50-cloud-init.conf)
+    rm -f /etc/ssh/sshd_config.d/99-vpn-hardening.conf
+    cat > /etc/ssh/sshd_config.d/00-vpn-hardening.conf <<'EOF'
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password
@@ -92,7 +94,10 @@ echo "=== 5. Install sing-box ${SINGBOX_VER} (linux-${ARCH}) ==="
 if ! command -v sing-box >/dev/null 2>&1 || ! sing-box version 2>/dev/null | grep -q "${SINGBOX_VER}"; then
   TMPD=$(mktemp -d)
   trap 'rm -rf "${TMPD:-}"' EXIT
-  curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VER}/sing-box-${SINGBOX_VER}-linux-${ARCH}.tar.gz" -o "${TMPD}/sb.tar.gz"
+  curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VER}/sing-box-${SINGBOX_VER}-linux-${ARCH}.tar.gz" -o "${TMPD}/sb.tar.gz"
+  if [[ -n "${SINGBOX_SHA256:-}" ]]; then
+    echo "${SINGBOX_SHA256}  ${TMPD}/sb.tar.gz" | sha256sum -c -
+  fi
   tar -xzf "${TMPD}/sb.tar.gz" -C "${TMPD}"
   install -m 0755 "${TMPD}/sing-box-${SINGBOX_VER}-linux-${ARCH}/sing-box" /usr/local/bin/sing-box
   rm -rf "${TMPD}"
@@ -101,20 +106,28 @@ fi
 /usr/local/bin/sing-box version | head -n 1
 
 echo "=== 6. Configure UFW (non-destructive) ==="
-ufw allow 22/tcp comment 'SSH' >/dev/null 2>&1 || true
-if [[ -n "$LOCK_TO_ENTRY_IP" ]]; then
-  # Remove broad allow on LISTEN_PORT if present, restrict strictly to Entry VPS
-  ufw delete allow "${LISTEN_PORT}/tcp" >/dev/null 2>&1 || true
-  ufw allow from "${LOCK_TO_ENTRY_IP}" to any port "${LISTEN_PORT}" proto tcp comment 'sing-box REALITY (Entry only)' >/dev/null
-  echo "OK: UFW restricts ${LISTEN_PORT}/tcp to Entry IP ${LOCK_TO_ENTRY_IP}"
-else
-  ufw allow "${LISTEN_PORT}/tcp" comment 'sing-box REALITY' >/dev/null
-  echo "OK: UFW allows ${LISTEN_PORT}/tcp"
+UFW_ACTIVE=0
+if ufw status 2>/dev/null | grep -q "^Status: active"; then
+  UFW_ACTIVE=1
 fi
-if ! ufw status 2>/dev/null | grep -q "^Status: active"; then
-  ufw default deny incoming >/dev/null
-  ufw default allow outgoing >/dev/null
-  ufw --force enable >/dev/null
+if [[ "$SKIP_HARDENING" == "1" && "$UFW_ACTIVE" == "0" ]]; then
+  echo "INFO: UFW is inactive and SKIP_HARDENING=1 — leaving firewall untouched to protect existing services."
+else
+  ufw allow 22/tcp comment 'SSH' >/dev/null 2>&1 || true
+  if [[ -n "$LOCK_TO_ENTRY_IP" ]]; then
+    # Remove broad allow on LISTEN_PORT if present, restrict strictly to Entry VPS
+    ufw delete allow "${LISTEN_PORT}/tcp" >/dev/null 2>&1 || true
+    ufw allow from "${LOCK_TO_ENTRY_IP}" to any port "${LISTEN_PORT}" proto tcp comment 'sing-box REALITY (Entry only)' >/dev/null
+    echo "OK: UFW restricts ${LISTEN_PORT}/tcp to Entry IP ${LOCK_TO_ENTRY_IP}"
+  else
+    ufw allow "${LISTEN_PORT}/tcp" comment 'sing-box REALITY' >/dev/null
+    echo "OK: UFW allows ${LISTEN_PORT}/tcp"
+  fi
+  if [[ "$UFW_ACTIVE" == "0" ]]; then
+    ufw default deny incoming >/dev/null
+    ufw default allow outgoing >/dev/null
+    ufw --force enable >/dev/null
+  fi
 fi
 
 echo "=== 7. Generate /etc/sing-box/config.json (VLESS + REALITY) ==="
@@ -174,6 +187,11 @@ else:
 
 cfg = {
     "log": {"level": "warn", "timestamp": True},
+    "dns": {
+        "servers": [{"tag": "dns-local", "type": "local"}],
+        "final": "dns-local",
+        "strategy": "ipv4_only",
+    },
     "inbounds": [
         {
             "type": "vless",
@@ -207,9 +225,11 @@ cfg = {
     ],
     "route": {
         "rules": [
-            {"ip_is_private": True, "action": "reject"}
+            {"action": "resolve"},
+            {"ip_is_private": True, "action": "reject"},
         ],
         "final": "direct",
+        "default_domain_resolver": "dns-local",
     },
 }
 
@@ -255,6 +275,12 @@ ExecStart=/usr/local/bin/sing-box run -c /etc/sing-box/config.json
 Restart=on-failure
 RestartSec=3s
 LimitNOFILE=65536
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/etc/sing-box
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target

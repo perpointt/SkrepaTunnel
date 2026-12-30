@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Builds sing-box 1.14 client configs from secrets/profiles.json and client-mac/vpn-rules.json."""
+import ipaddress
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -90,6 +92,7 @@ def profile_to_outbound(p: dict) -> dict:
         }
 
     if proto == "vless_httpupgrade":
+        transport_host = p.get("transport_host") or sni
         return {
             "type": "vless",
             "tag": tag,
@@ -98,7 +101,7 @@ def profile_to_outbound(p: dict) -> dict:
             "uuid": p.get("uuid", ""),
             "transport": {
                 "type": "httpupgrade",
-                "host": sni,
+                "host": transport_host,
                 "path": p.get("path") or "/",
             },
             "tls": {
@@ -173,6 +176,20 @@ def write_secret_json(path: str, data: dict) -> None:
         f.write("\n")
 
 
+def normalize_ip_or_cidr(entry: str) -> str | None:
+    s = entry.strip()
+    if not s:
+        return None
+    try:
+        if "/" in s:
+            net = ipaddress.ip_network(s, strict=False)
+            return str(net)
+        addr = ipaddress.ip_address(s)
+        return f"{addr}/32" if addr.version == 4 else f"{addr}/128"
+    except ValueError:
+        return None
+
+
 def main() -> int:
     direct_dns_ip = None
     if len(sys.argv) >= 3 and sys.argv[1] == "--direct-dns" and sys.argv[2].strip():
@@ -182,12 +199,32 @@ def main() -> int:
     sec = json.load(open(SECRETS_PATH))
     rules = json.load(open(RULES_PATH))
 
-    domains = rules.get("vpn_domains", [])
-    suffixes = rules.get("vpn_domain_suffixes", [])
+    domains = []
+    suffixes = []
+    cidrs = list(dict.fromkeys(c for x in rules.get("vpn_ip_cidrs", []) if (c := normalize_ip_or_cidr(x))))
+    for x in rules.get("vpn_domains", []):
+        if (c := normalize_ip_or_cidr(x)):
+            if c not in cidrs:
+                cidrs.append(c)
+        elif x.strip():
+            domains.append(x.strip().lower())
+    for x in rules.get("vpn_domain_suffixes", []):
+        if (c := normalize_ip_or_cidr(x)):
+            if c not in cidrs:
+                cidrs.append(c)
+        elif x.strip():
+            suffixes.append(x.strip().lower())
+
     keywords = rules.get("vpn_domain_keywords", [])
-    cidrs = rules.get("vpn_ip_cidrs", [])
     procs = rules.get("vpn_process_names", [])
-    direct_suffixes = rules.get("direct_domain_suffixes", [])
+    direct_cidrs = list(dict.fromkeys(c for x in rules.get("direct_ip_cidrs", []) if (c := normalize_ip_or_cidr(x))))
+    direct_suffixes = []
+    for x in rules.get("direct_domain_suffixes", []):
+        if (c := normalize_ip_or_cidr(x)):
+            if c not in direct_cidrs:
+                direct_cidrs.append(c)
+        elif x.strip():
+            direct_suffixes.append(x.strip().lower())
     enabled_sets = rules.get("enabled_rule_sets", [])
 
     rulesets_dir = os.path.join(ROOT, "client-mac", "rulesets")
@@ -227,18 +264,38 @@ def main() -> int:
         if keywords:
             r["domain_keyword"] = keywords
         dns_rules.append(r)
+    if procs:
+        dns_rules.append({"process_name": procs, "server": "dns-vpn"})
     if domain_set_tags:
         dns_rules.append({"rule_set": domain_set_tags, "server": "dns-vpn"})
 
     route_rules = [
         {"port": 53, "action": "hijack-dns"},
         {"ip_is_private": True, "outbound": "direct"},
-        {"network": "udp", "port": 443, "action": "reject"},
         {"action": "sniff", "timeout": "100ms"},
     ]
 
     if direct_suffixes:
         route_rules.append({"domain_suffix": direct_suffixes, "outbound": "direct"})
+    if direct_cidrs:
+        route_rules.append({"ip_cidr": direct_cidrs, "outbound": "direct"})
+
+    # Reject QUIC (UDP 443) only for VPN-targeted traffic so direct sites keep HTTP/3
+    if domains or suffixes or keywords:
+        q = {"network": "udp", "port": 443, "action": "reject"}
+        if domains:
+            q["domain"] = domains
+        if suffixes:
+            q["domain_suffix"] = suffixes
+        if keywords:
+            q["domain_keyword"] = keywords
+        route_rules.append(q)
+    if cidrs:
+        route_rules.append({"network": "udp", "port": 443, "ip_cidr": cidrs, "action": "reject"})
+    if procs:
+        route_rules.append({"network": "udp", "port": 443, "process_name": procs, "action": "reject"})
+    if all_set_tags:
+        route_rules.append({"network": "udp", "port": 443, "rule_set": all_set_tags, "action": "reject"})
 
     if domains or suffixes or keywords:
         m = {"outbound": "proxy-select"}
@@ -337,8 +394,13 @@ def main() -> int:
     write_secret_json(OUT_CLIENT, client_cfg)
     write_secret_json(OUT_TEST, test_cfg)
 
+    singbox_bin = (
+        shutil.which("sing-box")
+        or ("/usr/local/libexec/skrepa-singbox" if os.access("/usr/local/libexec/skrepa-singbox", os.X_OK) else None)
+        or "/opt/homebrew/bin/sing-box"
+    )
     for label, path in [("client-config.json", OUT_CLIENT), ("client-socks-test.json", OUT_TEST)]:
-        r = subprocess.run(["/opt/homebrew/bin/sing-box", "check", "-c", path], capture_output=True, text=True)
+        r = subprocess.run([singbox_bin, "check", "-c", path], capture_output=True, text=True)
         if r.returncode != 0:
             print(f"ERROR validating {label}:\n{r.stderr}", file=sys.stderr)
             return 1

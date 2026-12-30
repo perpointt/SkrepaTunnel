@@ -68,6 +68,7 @@ struct ServersView: View {
             ServerEditorSheet(
                 initialProfile: profile,
                 isNew: isCreatingNew,
+                existingIds: Set(state.profilesFile.profiles.map(\.id)),
                 onSave: { updated in
                     if isCreatingNew {
                         state.profilesFile.profiles.append(updated)
@@ -142,6 +143,13 @@ struct ServersView: View {
             Toggle("", isOn: Binding(
                 get: { profile.enabled },
                 set: { newVal in
+                    if !newVal {
+                        let enabledCount = state.profilesFile.profiles.filter(\.enabled).count
+                        if enabledCount <= 1 && profile.enabled {
+                            state.showToast("Нужен хотя бы один включённый сервер", isError: true)
+                            return
+                        }
+                    }
                     if let idx = state.profilesFile.profiles.firstIndex(where: { $0.id == profile.id }) {
                         state.profilesFile.profiles[idx].enabled = newVal
                         Task { await state.saveAndApplyProfiles(resetCache: false) }
@@ -171,6 +179,11 @@ struct ServersView: View {
             Button(role: .destructive) {
                 guard state.profilesFile.profiles.count > 1 else {
                     state.showToast("Нельзя удалить единственный сервер", isError: true)
+                    return
+                }
+                let remainingEnabled = state.profilesFile.profiles.filter { $0.id != profile.id && $0.enabled }
+                guard !remainingEnabled.isEmpty else {
+                    state.showToast("Сначала включи другой сервер перед удалением единственного активного", isError: true)
                     return
                 }
                 state.profilesFile.profiles.removeAll { $0.id == profile.id }
@@ -238,13 +251,21 @@ struct ServersView: View {
 struct ServerEditorSheet: View {
     @State var profile: ServerProfile
     let isNew: Bool
+    let existingIds: Set<String>
     let onSave: (ServerProfile) -> Void
     let onCancel: () -> Void
     @State private var validationError: String = ""
 
-    init(initialProfile: ServerProfile, isNew: Bool, onSave: @escaping (ServerProfile) -> Void, onCancel: @escaping () -> Void) {
+    init(
+        initialProfile: ServerProfile,
+        isNew: Bool,
+        existingIds: Set<String> = [],
+        onSave: @escaping (ServerProfile) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
         self._profile = State(initialValue: initialProfile)
         self.isNew = isNew
+        self.existingIds = existingIds
         self.onSave = onSave
         self.onCancel = onCancel
     }
@@ -424,6 +445,9 @@ struct ServerEditorSheet: View {
         profile.name = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
         profile.server = profile.server.trimmingCharacters(in: .whitespacesAndNewlines)
         profile.sni = profile.sni.trimmingCharacters(in: .whitespacesAndNewlines)
+        profile.serverPorts = profile.serverPorts.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: ":")
+        profile.hopInterval = profile.hopInterval.trimmingCharacters(in: .whitespacesAndNewlines)
         if profile.name.isEmpty {
             validationError = "Укажи название."
             return
@@ -432,11 +456,58 @@ struct ServerEditorSheet: View {
             validationError = "Укажи адрес сервера."
             return
         }
+        if !(1...65535).contains(profile.serverPort) {
+            validationError = "Порт должен быть от 1 до 65535."
+            return
+        }
         if profile.sni.isEmpty {
             profile.sni = profile.server
         }
+        switch proto {
+        case .hysteria2:
+            if profile.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                validationError = "Укажи пароль Hysteria 2."
+                return
+            }
+            if !profile.serverPorts.isEmpty {
+                let parts = profile.serverPorts.split(separator: ":")
+                guard parts.count == 2,
+                      let p1 = Int(parts[0]), let p2 = Int(parts[1]),
+                      (1...65535).contains(p1), (1...65535).contains(p2), p1 <= p2 else {
+                    validationError = "Диапазон портов должен быть вида 20000:40000."
+                    return
+                }
+            }
+            if !profile.hopInterval.isEmpty && profile.hopInterval.range(of: #"^\d+(ms|s|m|h)$"#, options: .regularExpression) == nil {
+                validationError = "Интервал должен быть вида 30s или 1m."
+                return
+            }
+            if profile.upMbps < 0 || profile.downMbps < 0 {
+                validationError = "Скорость не может быть отрицательной."
+                return
+            }
+        case .anytls:
+            if profile.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                validationError = "Укажи пароль AnyTLS."
+                return
+            }
+        case .vlessHttpUpgrade:
+            if profile.uuid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                validationError = "Укажи UUID для VLESS."
+                return
+            }
+        case .vlessReality:
+            if profile.uuid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                validationError = "Укажи UUID для VLESS."
+                return
+            }
+            if profile.realityPublicKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                validationError = "Укажи Public Key (pbk) для REALITY."
+                return
+            }
+        }
         if isNew {
-            profile.id = URIParser.makeSlug(from: profile.name)
+            profile.id = URIParser.makeUniqueSlug(from: profile.name, existingIds: existingIds)
         }
         onSave(profile)
     }

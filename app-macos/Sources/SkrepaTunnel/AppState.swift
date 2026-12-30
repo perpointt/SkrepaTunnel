@@ -72,6 +72,7 @@ final class AppState: ObservableObject {
     private var clashSecret: String = ""
     private var pollTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var cachedHelperMtime: Date?
 
     init() {
         ConfigBuilder.bootstrapDataDirectory()
@@ -91,11 +92,23 @@ final class AppState: ObservableObject {
         let fm = FileManager.default
         guard fm.isExecutableFile(atPath: AppPaths.helperPath),
               fm.isExecutableFile(atPath: AppPaths.installedSingboxPath),
-              let content = try? String(contentsOfFile: AppPaths.helperPath, encoding: .utf8),
-              content.contains("SKREPA_HELPER_VERSION=\(AppPaths.requiredHelperVersion)") else {
+              fm.isExecutableFile(atPath: AppPaths.installedBuilderPath) else {
             helperInstalled = false
+            cachedHelperMtime = nil
             return
         }
+        let attrs = try? fm.attributesOfItem(atPath: AppPaths.helperPath)
+        let mtime = attrs?[.modificationDate] as? Date
+        if let mtime, mtime == cachedHelperMtime, helperInstalled {
+            return
+        }
+        guard let content = try? String(contentsOfFile: AppPaths.helperPath, encoding: .utf8),
+              content.contains("SKREPA_HELPER_VERSION=\(AppPaths.requiredHelperVersion)") else {
+            helperInstalled = false
+            cachedHelperMtime = nil
+            return
+        }
+        cachedHelperMtime = mtime
         helperInstalled = true
     }
 
@@ -243,9 +256,7 @@ final class AppState: ObservableObject {
         encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
         var data = try encoder.encode(profilesFile)
         data.append(0x0A)
-        let url = URL(fileURLWithPath: AppPaths.profilesPath)
-        try data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: AppPaths.profilesPath)
+        try ConfigBuilder.writeSecretData(data, to: AppPaths.profilesPath)
     }
 
     // MARK: - Polling
@@ -423,8 +434,9 @@ final class AppState: ObservableObject {
         busyMessage = "Сохраняем серверы и пересобираем конфиг…"
         defer { isBusy = false; busyMessage = "" }
 
-        // Ensure at least one profile is enabled
-        if !profilesFile.profiles.contains(where: { $0.enabled }) {
+        // Ensure at least one profile is enabled when list is non-empty; reload from disk on rejection so UI stays in sync
+        if !profilesFile.profiles.isEmpty && !profilesFile.profiles.contains(where: { $0.enabled }) {
+            loadProfiles()
             showToast("Нужен хотя бы один включённый сервер", isError: true)
             return
         }
@@ -582,14 +594,12 @@ final class AppState: ObservableObject {
         checkingIP = true
         defer { checkingIP = false }
 
-        // ipinfo.io is in vpn_domain_suffixes, so when VPN is ON this returns the VPN Exit IP;
-        // when VPN is OFF (and KS OFF), this returns direct ISP IP.
         let ipRes = await runProcess(
             executable: "/usr/bin/curl",
             arguments: ["-fsSL", "--max-time", "8", "https://api.ipify.org"]
         )
         let ip = ipRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ipRes.exitCode == 0, !ip.isEmpty else {
+        guard ipRes.exitCode == 0, Formatters.isValidIP(ip) else {
             self.ipResult = nil
             if status.killSwitchEnabled && !status.vpnRunning {
                 showToast("Запрос заблокирован PF Kill Switch — утечки IP нет!", isError: false)
@@ -599,6 +609,8 @@ final class AppState: ObservableObject {
             return
         }
 
+        // ip-api.com is in vpn_domain_suffixes so lookup rides over the VPN tunnel when VPN is ON;
+        // falls back to HTTPS ipinfo.io if ip-api.com is unreachable.
         let metaRes = await runProcess(
             executable: "/usr/bin/curl",
             arguments: [
@@ -624,6 +636,20 @@ final class AppState: ObservableObject {
             asn = (obj["as"] as? String) ?? ""
             isHosting = (obj["hosting"] as? Bool) ?? false
             isProxy = (obj["proxy"] as? Bool) ?? false
+        } else {
+            let fallbackRes = await runProcess(
+                executable: "/usr/bin/curl",
+                arguments: ["-fsSL", "--max-time", "8", "https://ipinfo.io/\(ip)/json"]
+            )
+            if fallbackRes.exitCode == 0,
+               let data = fallbackRes.stdout.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                country = (obj["country"] as? String) ?? "—"
+                city = (obj["city"] as? String) ?? ""
+                let org = (obj["org"] as? String) ?? "—"
+                isp = org
+                asn = org
+            }
         }
 
         self.ipResult = IpCheckResult(
@@ -680,9 +706,22 @@ final class AppState: ObservableObject {
                 proc.standardError = errPipe
                 do {
                     try proc.run()
+                    // Drain stdout and stderr concurrently BEFORE waitUntilExit to prevent 64KB pipe deadlock
+                    var outData = Data()
+                    var errData = Data()
+                    let group = DispatchGroup()
+                    group.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                        group.leave()
+                    }
+                    group.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                        group.leave()
+                    }
+                    group.wait()
                     proc.waitUntilExit()
-                    let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
                     cont.resume(returning: ShellResult(
                         exitCode: proc.terminationStatus,
                         stdout: String(data: outData, encoding: .utf8) ?? "",

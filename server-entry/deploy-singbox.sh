@@ -49,7 +49,10 @@ if ! command -v sing-box >/dev/null 2>&1 || ! sing-box version 2>/dev/null | gre
     *) echo "ERROR: Unsupported arch ${ARCH_RAW}" >&2; exit 1 ;;
   esac
   TMPD=$(mktemp -d)
-  curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VER}/sing-box-${SINGBOX_VER}-linux-${ARCH}.tar.gz" -o "${TMPD}/sb.tar.gz"
+  curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VER}/sing-box-${SINGBOX_VER}-linux-${ARCH}.tar.gz" -o "${TMPD}/sb.tar.gz"
+  if [[ -n "${SINGBOX_SHA256:-}" ]]; then
+    echo "${SINGBOX_SHA256}  ${TMPD}/sb.tar.gz" | sha256sum -c -
+  fi
   tar -xzf "${TMPD}/sb.tar.gz" -C "${TMPD}"
   install -m 0755 "${TMPD}/sing-box-${SINGBOX_VER}-linux-${ARCH}/sing-box" /usr/local/bin/sing-box
   rm -rf "${TMPD}"
@@ -166,6 +169,8 @@ hy2_users = []
 vless_users = []
 outbounds = []
 route_rules = [
+    # Resolve domain destinations before checking ip_is_private to block DNS-rebinding / SSRF
+    {"action": "resolve"},
     {"ip_is_private": True, "action": "reject"},
     # Route DNS port 53 directly from Entry VPS (3ms latency; avoids SOCKS5 port-53 rejections)
     {"port": 53, "outbound": "direct-entry"},
@@ -261,7 +266,8 @@ with os.fdopen(fd, "w") as out:
     json.dump(cfg, out, indent=2)
     out.write("\n")
 
-with open("/tmp/.cdn_path", "w") as pf:
+fd_cdn = os.open("/tmp/.cdn_path", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd_cdn, "w") as pf:
     pf.write(sec["cdn_path"])
 
 print(f"Generated sing-box config for {len(enabled_tenants)} tenant(s): {[t['id'] for t in enabled_tenants]}")
@@ -275,6 +281,9 @@ if [[ -f /etc/sing-box/config.json ]]; then
 fi
 mv /etc/sing-box/config.json.new /etc/sing-box/config.json
 chmod 600 /etc/sing-box/config.json
+
+# Read CDN_PATH into memory BEFORE wiping temporary secret files
+CDN_PATH=$(cat /tmp/.cdn_path)
 
 # Remove temporary secret files BEFORE restarting sing-box (in case SSH session rides over the VPN tunnel)
 cleanup_temp_secrets
@@ -301,8 +310,6 @@ EXT_IF=$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="de
 EXT_IF="${EXT_IF:-eth0}"
 echo "Detected default network interface: ${EXT_IF}"
 
-CDN_PATH=$(cat /tmp/.cdn_path)
-
 echo "=== 3. Configure Nginx SNI router (:443) + decoy (:8080) + Cloudflare CDN HTTPS (:8443) ==="
 cat > /etc/nginx/nginx.conf <<EOF
 user www-data;
@@ -319,7 +326,7 @@ stream {
     map \$ssl_preread_server_name \$sni_backend {
         ${DOMAIN_DIRECT}   127.0.0.1:10443;
         ${DOMAIN_CDN}      127.0.0.1:8443;
-        default            127.0.0.1:8443;
+        default            127.0.0.1:8444;
     }
 
     server {
@@ -377,11 +384,17 @@ server {
     }
 }
 
+# Reject unknown SNI / direct IP TLS probes without leaking DOMAIN_CDN certificate
+server {
+    listen 127.0.0.1:8444 ssl default_server;
+    ssl_reject_handshake on;
+}
+
 # HTTPS backend for Cloudflare CDN (Full Strict + HTTPUpgrade)
 server {
     listen 127.0.0.1:8443 ssl;
     http2 on;
-    server_name ${DOMAIN_CDN} _;
+    server_name ${DOMAIN_CDN};
 
     ssl_certificate /etc/letsencrypt/live/${DOMAIN_CDN}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${DOMAIN_CDN}/privkey.pem;
@@ -459,6 +472,12 @@ ExecStart=/usr/local/bin/sing-box run -c /etc/sing-box/config.json
 Restart=on-failure
 RestartSec=3s
 LimitNOFILE=65536
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/etc/sing-box /etc/letsencrypt
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target

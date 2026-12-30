@@ -54,7 +54,9 @@ func subclassWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 				globalTray.Remove()
 			}
 			if globalState != nil {
-				_ = globalState.ctl.Stop()
+				// Disable Kill Switch as well on shutdown/logoff so the next Windows boot
+				// is never locked out of the network without SkrepaTunnel running.
+				_ = globalState.ctl.EmergencyOff()
 			}
 		}
 		return 0
@@ -141,7 +143,13 @@ func RunDesktopUI(url string, state *AppState, paths AppPaths) (onElevate func()
 		if localAppData == "" {
 			localAppData = paths.DataDir
 		}
-		wvDataPath := filepath.Join(localAppData, "SkrepaTunnel", "WebView2")
+		// Keep separate WebView2 user-data dirs for elevated vs standard runs so admin-owned files
+		// never block subsequent non-elevated launches.
+		wvSubdir := "WebView2"
+		if IsWindowsAdmin() {
+			wvSubdir = "WebView2-admin"
+		}
+		wvDataPath := filepath.Join(localAppData, "SkrepaTunnel", wvSubdir)
 		_ = os.MkdirAll(wvDataPath, 0o700)
 
 		w := webview2.NewWithOptions(webview2.WebViewOptions{
@@ -169,6 +177,7 @@ func RunDesktopUI(url string, state *AppState, paths AppPaths) (onElevate func()
 		w.SetSize(880, 620, webview2.HintMin)
 		hwnd := uintptr(w.Window())
 		mainHwnd.Store(hwnd)
+		AllowWindowMessageFromLowerIL(hwnd, wmShowMain)
 
 		// Subclass HWND so WM_CLOSE hides to tray and WM_TRAYICON works seamlessly
 		cb := windows.NewCallback(subclassWndProc)
@@ -271,6 +280,7 @@ func runBrowserFallback(url string, state *AppState) {
 		0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(title)),
 		0, 0, 0, 0, 0, 0, 0, uintptr(hinst), 0,
 	)
+	AllowWindowMessageFromLowerIL(hwnd, wmShowMain)
 
 	tray = newTrayManager(
 		hwnd,

@@ -29,6 +29,12 @@ if [[ -z "$APP_USER" ]]; then
   APP_USER="${SUDO_USER:-$(stat -f%Su "$SCRIPT_DIR")}"
 fi
 
+# Validate APP_USER exists as a local account
+if ! id "$APP_USER" >/dev/null 2>&1; then
+  echo "ERROR: User '${APP_USER}' not found." >&2
+  exit 1
+fi
+
 USER_HOME=$(dscl . -read "/Users/${APP_USER}" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || echo "/Users/${APP_USER}")
 
 if [[ -z "$DATA_DIR" ]]; then
@@ -60,6 +66,12 @@ SKREPA_GROUP="_skrepa"
 CTL_SRC="${SCRIPT_DIR}/skrepa-ctl"
 CTL_DST="/usr/local/libexec/skrepa-ctl"
 SINGBOX_DST="/usr/local/libexec/skrepa-singbox"
+BUILDER_DST="/usr/local/libexec/skrepa-builder"
+UPDATER_DST="/usr/local/libexec/skrepa-update-rulesets"
+TEST_DST="/usr/local/libexec/skrepa-test-transports"
+CONF_FILE="/etc/skrepatunnel.conf"
+RUNTIME_DIR="/var/db/skrepatunnel"
+CLIENT_CFG="${RUNTIME_DIR}/client-config.json"
 
 SINGBOX_SRC="${APP_BUNDLE}/Contents/Resources/bin/sing-box"
 if [[ ! -x "$SINGBOX_SRC" && -x "/opt/homebrew/bin/sing-box" ]]; then
@@ -71,9 +83,15 @@ if [[ ! -x "$SINGBOX_SRC" ]]; then
 fi
 
 APP_BIN="${APP_BUNDLE}/Contents/MacOS/SkrepaTunnel"
-UPDATER_PATH="${APP_BUNDLE}/Contents/Resources/scripts/update-rulesets.sh"
-TEST_PATH="${APP_BUNDLE}/Contents/Resources/scripts/test-transports.sh"
-CLIENT_CFG="${DATA_DIR}/secrets/client-config.json"
+if [[ ! -x "$APP_BIN" ]]; then
+  echo "ERROR: SkrepaTunnel executable not found at $APP_BIN" >&2
+  exit 1
+fi
+
+UPDATER_SRC="${APP_BUNDLE}/Contents/Resources/scripts/update-rulesets.sh"
+[[ ! -f "$UPDATER_SRC" ]] && UPDATER_SRC="${SCRIPT_DIR}/update-rulesets.sh"
+TEST_SRC="${APP_BUNDLE}/Contents/Resources/scripts/test-transports.sh"
+[[ ! -f "$TEST_SRC" ]] && TEST_SRC="${SCRIPT_DIR}/test-transports.sh"
 
 SINGBOX_PLIST="/Library/LaunchDaemons/local.skrepatunnel.singbox.plist"
 BOOT_PLIST="/Library/LaunchDaemons/local.skrepatunnel.boot.plist"
@@ -104,20 +122,26 @@ else
   echo "Created group ${SKREPA_GROUP} with GID ${GID_VAL}"
 fi
 
-echo "=== 2. Installing ${SINGBOX_DST} and ${CTL_DST} ==="
-mkdir -p /usr/local/libexec
-install -m 755 -o root -g wheel "$SINGBOX_SRC" "$SINGBOX_DST"
+echo "=== 2. Installing root-owned helpers and runtime config ==="
+mkdir -p /usr/local/libexec "$RUNTIME_DIR"
+chown root:wheel "$RUNTIME_DIR"
+chmod 700 "$RUNTIME_DIR"
 
-tmp_ctl=$(mktemp /tmp/skrepa-ctl.XXXXXX)
-sed \
-  -e "s|__SKREPA_DATA_DIR__|${DATA_DIR}|g" \
-  -e "s|__SKREPA_USER__|${APP_USER}|g" \
-  -e "s|__SKREPA_APP_BIN__|${APP_BIN}|g" \
-  -e "s|__SKREPA_UPDATER__|${UPDATER_PATH}|g" \
-  -e "s|__SKREPA_TEST_SCRIPT__|${TEST_PATH}|g" \
-  "$CTL_SRC" > "$tmp_ctl"
-install -m 755 -o root -g wheel "$tmp_ctl" "$CTL_DST"
-rm -f "$tmp_ctl"
+install -m 755 -o root -g wheel "$SINGBOX_SRC" "$SINGBOX_DST"
+install -m 755 -o root -g wheel "$APP_BIN" "$BUILDER_DST"
+install -m 755 -o root -g wheel "$UPDATER_SRC" "$UPDATER_DST"
+install -m 755 -o root -g wheel "$TEST_SRC" "$TEST_DST"
+install -m 755 -o root -g wheel "$CTL_SRC" "$CTL_DST"
+
+# Write shell-quoted config (immune to special chars / command injection)
+tmp_conf=$(mktemp /tmp/skrepatunnel.conf.XXXXXX)
+{
+  printf '# SkrepaTunnel system helper configuration (managed by install-system.sh)\n'
+  printf 'DATA_DIR=%q\n' "$DATA_DIR"
+  printf 'APP_USER=%q\n' "$APP_USER"
+} > "$tmp_conf"
+install -m 644 -o root -g wheel "$tmp_conf" "$CONF_FILE"
+rm -f "$tmp_conf"
 
 echo "=== 3. Installing LaunchDaemons (stopped by default) ==="
 cat > "$SINGBOX_PLIST" <<EOF

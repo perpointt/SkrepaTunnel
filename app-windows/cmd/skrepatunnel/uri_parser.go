@@ -11,9 +11,16 @@ import (
 )
 
 var (
-	ErrUnsupportedScheme = errors.New("Поддерживаются ссылки hy2://, hysteria2://, vless:// и anytls://.")
-	ErrInvalidURL        = errors.New("Не удалось разобрать ссылку. Проверь, что она скопирована целиком.")
-	ErrMissingHost       = errors.New("В ссылке не найден адрес сервера.")
+	ErrUnsupportedScheme    = errors.New("Поддерживаются ссылки hy2://, hysteria2://, vless:// и anytls://.")
+	ErrInvalidURL           = errors.New("Не удалось разобрать ссылку. Проверь, что она скопирована целиком.")
+	ErrMissingHost          = errors.New("В ссылке не найден адрес сервера.")
+	ErrUnsupportedVlessMode = errors.New("Поддерживаются только VLESS + REALITY и VLESS + HTTPUpgrade/WS.")
+
+	reservedOutboundTags = map[string]bool{
+		"proxy-select": true,
+		"proxy-auto":   true,
+		"direct":       true,
+	}
 )
 
 func randomIntRange(min, max int) int {
@@ -24,6 +31,10 @@ func randomIntRange(min, max int) int {
 }
 
 func MakeSlug(text string) string {
+	return MakeUniqueSlug(text, nil)
+}
+
+func MakeUniqueSlug(text string, existing map[string]bool) string {
 	var b strings.Builder
 	prevDash := false
 	for _, r := range strings.ToLower(text) {
@@ -46,7 +57,13 @@ func MakeSlug(text string) string {
 			base = "server"
 		}
 	}
-	return fmt.Sprintf("%s-%d", base, randomIntRange(100, 999))
+	for i := 0; i < 64; i++ {
+		cand := fmt.Sprintf("%s-%d", base, randomIntRange(100, 999))
+		if !reservedOutboundTags[cand] && !existing[cand] {
+			return cand
+		}
+	}
+	return fmt.Sprintf("%s-%s", base, RandomHex(4))
 }
 
 func EmptyProfile(protocol string) ServerProfile {
@@ -193,13 +210,19 @@ func ParseURI(raw string) (ServerProfile, error) {
 			p.ServerPort = port
 			p.UUID = user
 			sni := query["sni"]
+			hostHdr := query["host"]
 			if sni == "" {
-				sni = query["host"]
+				sni = hostHdr
 			}
 			if sni == "" {
 				sni = host
 			}
 			p.SNI = sni
+			if hostHdr != "" {
+				p.TransportHost = hostHdr
+			} else {
+				p.TransportHost = sni
+			}
 			pathVal := query["path"]
 			if pathVal == "" {
 				pathVal = "/"
@@ -212,18 +235,7 @@ func ParseURI(raw string) (ServerProfile, error) {
 			p.Notes = "Импортировано из VLESS HTTPUpgrade URI"
 			return p, nil
 		}
-		p := EmptyProfile("vless_reality")
-		p.ID = slug
-		p.Name = title
-		p.Server = host
-		p.ServerPort = port
-		p.UUID = user
-		p.SNI = getOr("sni", host)
-		p.Fingerprint = getOr("fp", "chrome")
-		p.RealityPublicKey = query["pbk"]
-		p.RealityShortID = query["sid"]
-		p.Notes = "Импортировано из VLESS URI"
-		return p, nil
+		return ServerProfile{}, ErrUnsupportedVlessMode
 
 	default:
 		return ServerProfile{}, ErrUnsupportedScheme

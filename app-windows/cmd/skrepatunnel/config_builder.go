@@ -114,7 +114,7 @@ func DefaultWindowsRules() VpnRulesConfig {
 			"x.com", "twitter.com", "twimg.com",
 			"instagram.com", "cdninstagram.com",
 			"discord.com", "discord.gg", "discordapp.com", "discordapp.net",
-			"ifconfig.co", "ipify.org", "ipinfo.io", "cleanip.io", "dnsleak.dev",
+			"ifconfig.co", "ipify.org", "ipinfo.io", "ip-api.com", "cleanip.io", "dnsleak.dev",
 			"speedtest.net", "ooklaserver.net", "speedtestcustom.com", "speed.cloudflare.com",
 			"fast.com", "nflxvideo.net",
 		},
@@ -409,6 +409,8 @@ func BuildConfigs(paths AppPaths, directDNSIP string, singboxBin string) (profil
 		}
 	}
 
+	effectiveProcs, _ := normalizeProcessNames(rules.VpnProcessNames)
+
 	// DNS rules
 	dnsRules := []map[string]any{}
 	if len(effectiveDirectDomains) > 0 {
@@ -430,6 +432,12 @@ func BuildConfigs(paths AppPaths, directDNSIP string, singboxBin string) (profil
 		}
 		dnsRules = append(dnsRules, r)
 	}
+	if len(effectiveProcs) > 0 {
+		dnsRules = append(dnsRules, map[string]any{
+			"process_name": effectiveProcs,
+			"server":       "dns-vpn",
+		})
+	}
 	if len(domainSetTags) > 0 {
 		dnsRules = append(dnsRules, map[string]any{
 			"rule_set": domainSetTags,
@@ -441,7 +449,6 @@ func BuildConfigs(paths AppPaths, directDNSIP string, singboxBin string) (profil
 	routeRules := []map[string]any{
 		{"port": 53, "action": "hijack-dns"},
 		{"ip_is_private": true, "outbound": "direct"},
-		{"network": "udp", "port": 443, "action": "reject"},
 		{"action": "sniff", "timeout": "100ms"},
 	}
 
@@ -451,6 +458,31 @@ func BuildConfigs(paths AppPaths, directDNSIP string, singboxBin string) (profil
 	if len(effectiveDirectIpCidrs) > 0 {
 		routeRules = append(routeRules, map[string]any{"ip_cidr": effectiveDirectIpCidrs, "outbound": "direct"})
 	}
+
+	// Reject QUIC (UDP 443) only for VPN-targeted traffic so direct sites retain HTTP/3
+	if len(effectiveVpnDomains) > 0 || len(effectiveVpnDomainSuffixes) > 0 || len(rules.VpnDomainKeywords) > 0 {
+		q := map[string]any{"network": "udp", "port": 443, "action": "reject"}
+		if len(effectiveVpnDomains) > 0 {
+			q["domain"] = effectiveVpnDomains
+		}
+		if len(effectiveVpnDomainSuffixes) > 0 {
+			q["domain_suffix"] = effectiveVpnDomainSuffixes
+		}
+		if len(rules.VpnDomainKeywords) > 0 {
+			q["domain_keyword"] = rules.VpnDomainKeywords
+		}
+		routeRules = append(routeRules, q)
+	}
+	if len(effectiveVpnIpCidrs) > 0 {
+		routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "ip_cidr": effectiveVpnIpCidrs, "action": "reject"})
+	}
+	if len(effectiveProcs) > 0 {
+		routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "process_name": effectiveProcs, "action": "reject"})
+	}
+	if len(allSetTags) > 0 {
+		routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "rule_set": allSetTags, "action": "reject"})
+	}
+
 	if len(effectiveVpnDomains) > 0 || len(effectiveVpnDomainSuffixes) > 0 || len(rules.VpnDomainKeywords) > 0 {
 		m := map[string]any{"outbound": "proxy-select"}
 		if len(effectiveVpnDomains) > 0 {
@@ -467,7 +499,7 @@ func BuildConfigs(paths AppPaths, directDNSIP string, singboxBin string) (profil
 	if len(effectiveVpnIpCidrs) > 0 {
 		routeRules = append(routeRules, map[string]any{"ip_cidr": effectiveVpnIpCidrs, "outbound": "proxy-select"})
 	}
-	if effectiveProcs, _ := normalizeProcessNames(rules.VpnProcessNames); len(effectiveProcs) > 0 {
+	if len(effectiveProcs) > 0 {
 		routeRules = append(routeRules, map[string]any{"process_name": effectiveProcs, "outbound": "proxy-select"})
 	}
 	if len(allSetTags) > 0 {
@@ -590,6 +622,97 @@ func BuildConfigs(paths AppPaths, directDNSIP string, singboxBin string) (profil
 	return len(tags), len(ruleSets), nil
 }
 
+// BuildTestConfigOnly generates and validates only client-socks-test.json without touching client-config.json.
+func BuildTestConfigOnly(paths AppPaths, singboxBin string) (int, error) {
+	if singboxBin == "" {
+		singboxBin = paths.Singbox
+	}
+
+	profilesBytes, err := os.ReadFile(paths.ProfilesPath())
+	if err != nil {
+		return 0, fmt.Errorf("не удалось прочитать profiles.json: %w", err)
+	}
+	var pf ProfilesFile
+	if err := json.Unmarshal(profilesBytes, &pf); err != nil {
+		return 0, fmt.Errorf("ошибка формата profiles.json: %w", err)
+	}
+	pf.EnsureNonNil()
+
+	enabled := make([]ServerProfile, 0, len(pf.Profiles))
+	for _, p := range pf.Profiles {
+		if p.Enabled {
+			enabled = append(enabled, p)
+		}
+	}
+	if len(enabled) == 0 {
+		return 0, fmt.Errorf("Нет включённых серверов. Добавь сервер во вкладке «Серверы».")
+	}
+
+	profileObs := make([]map[string]any, 0, len(enabled))
+	tags := make([]string, 0, len(enabled))
+	for _, p := range enabled {
+		ob, err := profileToOutbound(p)
+		if err != nil {
+			return 0, err
+		}
+		profileObs = append(profileObs, ob)
+		tags = append(tags, p.ID)
+	}
+
+	outbounds := append(profileObs, map[string]any{"type": "direct", "tag": "direct"})
+	maxTest := len(tags)
+	if maxTest > 6 {
+		maxTest = 6
+	}
+	testInbounds := make([]map[string]any, 0, maxTest)
+	testRules := make([]map[string]any, 0, maxTest)
+	for idx := 0; idx < maxTest; idx++ {
+		inTag := fmt.Sprintf("test-%d", idx)
+		testInbounds = append(testInbounds, map[string]any{
+			"type":        "socks",
+			"tag":         inTag,
+			"listen":      "127.0.0.1",
+			"listen_port": 10891 + idx,
+		})
+		testRules = append(testRules, map[string]any{
+			"inbound":  []string{inTag},
+			"outbound": tags[idx],
+		})
+	}
+
+	testCfg := map[string]any{
+		"log": map[string]any{"level": "warn", "timestamp": true},
+		"dns": map[string]any{
+			"servers":  []map[string]any{{"tag": "dns-direct", "type": "local"}},
+			"final":    "dns-direct",
+			"strategy": "ipv4_only",
+		},
+		"inbounds":  testInbounds,
+		"outbounds": outbounds,
+		"route": map[string]any{
+			"rules":                   testRules,
+			"final":                   "direct",
+			"default_domain_resolver": "dns-direct",
+		},
+	}
+
+	if err := writeJSONAtomic(paths.TestCfgPath(), testCfg, 0o600); err != nil {
+		return 0, err
+	}
+
+	if singboxBin != "" {
+		if info, err := os.Stat(singboxBin); err == nil && !info.IsDir() {
+			cmd := exec.Command(singboxBin, "check", "-c", paths.TestCfgPath())
+			hideCmdWindow(cmd)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				return 0, fmt.Errorf("Ошибка проверки client-socks-test.json: %s", strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	return maxTest, nil
+}
+
 func profileToOutbound(p ServerProfile) (map[string]any, error) {
 	fp := p.Fingerprint
 	if fp == "" {
@@ -666,6 +789,10 @@ func profileToOutbound(p ServerProfile) (map[string]any, error) {
 		if pathVal == "" {
 			pathVal = "/"
 		}
+		transportHost := strings.TrimSpace(p.TransportHost)
+		if transportHost == "" {
+			transportHost = sni
+		}
 		return map[string]any{
 			"type":        "vless",
 			"tag":         p.ID,
@@ -674,7 +801,7 @@ func profileToOutbound(p ServerProfile) (map[string]any, error) {
 			"uuid":        p.UUID,
 			"transport": map[string]any{
 				"type": "httpupgrade",
-				"host": sni,
+				"host": transportHost,
 				"path": pathVal,
 			},
 			"tls": map[string]any{

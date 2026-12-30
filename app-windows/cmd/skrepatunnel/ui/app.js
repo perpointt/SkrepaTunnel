@@ -399,18 +399,72 @@
   }
 
   // ==================== 2. RULES ====================
+  function buildRulesDomainsListsHtml(r) {
+    const q = rulesSearch.toLowerCase();
+    const cidrs = (r.vpn_ip_cidrs || []).filter((x) => !q || x.toLowerCase().includes(q));
+    const suffixes = (r.vpn_domain_suffixes || []).filter((x) => !q || x.toLowerCase().includes(q));
+    const exacts = (r.vpn_domains || []).filter((x) => !q || x.toLowerCase().includes(q));
+    const keywords = r.vpn_domain_keywords || [];
+
+    let listHtml = "";
+    if (cidrs.length) {
+      listHtml += `<div class="list-section-title">IP-адреса и подсети через VPN</div><div class="list-box">
+        ${cidrs.map((c) => `
+          <div class="list-row">
+            <span>🌐</span>
+            <span class="mono">${esc(c)}</span>
+            <span class="tag-sub">${c.endsWith("/32") || c.endsWith("/128") ? "точный IP" : "подсеть"}</span>
+            <span style="flex:1"></span>
+            <button class="btn-icon danger" data-del-cidr="${esc(c)}" title="Удалить">🗑</button>
+          </div>`).join("")}
+      </div>`;
+    }
+
+    listHtml += `<div class="list-section-title">Сайты через VPN</div><div class="list-box">
+      ${suffixes.length ? suffixes.map((d) => `
+        <div class="list-row">
+          <span>🌍</span>
+          <span class="mono">${esc(d)}</span>
+          <span class="tag-sub">и поддомены</span>
+          <span style="flex:1"></span>
+          <button class="btn-icon danger" data-del-suffix="${esc(d)}" title="Удалить">🗑</button>
+        </div>`).join("") : `<div class="list-row"><span class="hint-muted">Ничего не найдено</span></div>`}
+    </div>`;
+
+    if (exacts.length) {
+      listHtml += `<div class="list-section-title">Только точный домен</div><div class="list-box">
+        ${exacts.map((d) => `
+          <div class="list-row">
+            <span>🎯</span>
+            <span class="mono">${esc(d)}</span>
+            <span style="flex:1"></span>
+            <button class="btn-icon danger" data-del-exact="${esc(d)}" title="Удалить">🗑</button>
+          </div>`).join("")}
+      </div>`;
+    }
+
+    listHtml += `
+      <div class="list-section-title">По слову в адресе (например, speedtest)</div>
+      <div class="row">
+        <input type="text" class="input-grow" id="newKeyword" placeholder="Слово в домене…" />
+        <button class="btn" id="btnAddKeyword">Добавить</button>
+      </div>
+      ${keywords.length ? `<div class="list-box">${keywords.map((kw) => `
+        <div class="list-row">
+          <span>🔎</span>
+          <span class="mono">*${esc(kw)}*</span>
+          <span style="flex:1"></span>
+          <button class="btn-icon danger" data-del-kw="${esc(kw)}" title="Удалить">🗑</button>
+        </div>`).join("")}</div>` : ""}`;
+    return listHtml;
+  }
+
   function renderRules(root) {
     const r = ensureRulesDraft();
     const busy = localBusy || state.is_busy;
 
     let bodyHtml = "";
     if (rulesSubTab === "domains") {
-      const q = rulesSearch.toLowerCase();
-      const cidrs = (r.vpn_ip_cidrs || []).filter((x) => !q || x.toLowerCase().includes(q));
-      const suffixes = (r.vpn_domain_suffixes || []).filter((x) => !q || x.toLowerCase().includes(q));
-      const exacts = r.vpn_domains || [];
-      const keywords = r.vpn_domain_keywords || [];
-
       bodyHtml = `
         <div class="row">
           <input type="text" class="input-grow" id="newVpnDomain" placeholder="Домен, ссылка или IP / подсеть (например, example.com или 38.7.145.241)" />
@@ -418,58 +472,9 @@
         </div>
         <div class="row">
           <input type="text" class="input-grow" id="rulesSearchInput" placeholder="🔍 Поиск по сайтам и IP…" value="${esc(rulesSearch)}" />
-          <span class="hint-muted">Сайтов: ${(r.vpn_domain_suffixes || []).length + exacts.length} · IP: ${(r.vpn_ip_cidrs || []).length}</span>
-        </div>`;
-
-      if (cidrs.length) {
-        bodyHtml += `<div class="list-section-title">IP-адреса и подсети через VPN</div><div class="list-box">
-          ${cidrs.map((c) => `
-            <div class="list-row">
-              <span>🌐</span>
-              <span class="mono">${esc(c)}</span>
-              <span class="tag-sub">${c.endsWith("/32") || c.endsWith("/128") ? "точный IP" : "подсеть"}</span>
-              <span style="flex:1"></span>
-              <button class="btn-icon danger" data-del-cidr="${esc(c)}" title="Удалить">🗑</button>
-            </div>`).join("")}
-        </div>`;
-      }
-
-      bodyHtml += `<div class="list-section-title">Сайты через VPN</div><div class="list-box">
-        ${suffixes.length ? suffixes.map((d) => `
-          <div class="list-row">
-            <span>🌍</span>
-            <span class="mono">${esc(d)}</span>
-            <span class="tag-sub">и поддомены</span>
-            <span style="flex:1"></span>
-            <button class="btn-icon danger" data-del-suffix="${esc(d)}" title="Удалить">🗑</button>
-          </div>`).join("") : `<div class="list-row"><span class="hint-muted">Ничего не найдено</span></div>`}
-      </div>`;
-
-      if (exacts.length) {
-        bodyHtml += `<div class="list-section-title">Только точный домен</div><div class="list-box">
-          ${exacts.map((d) => `
-            <div class="list-row">
-              <span>🎯</span>
-              <span class="mono">${esc(d)}</span>
-              <span style="flex:1"></span>
-              <button class="btn-icon danger" data-del-exact="${esc(d)}" title="Удалить">🗑</button>
-            </div>`).join("")}
-        </div>`;
-      }
-
-      bodyHtml += `
-        <div class="list-section-title">По слову в адресе (например, speedtest)</div>
-        <div class="row">
-          <input type="text" class="input-grow" id="newKeyword" placeholder="Слово в домене…" />
-          <button class="btn" id="btnAddKeyword">Добавить</button>
+          <span class="hint-muted">Сайтов: ${(r.vpn_domain_suffixes || []).length + (r.vpn_domains || []).length} · IP: ${(r.vpn_ip_cidrs || []).length}</span>
         </div>
-        ${keywords.length ? `<div class="list-box">${keywords.map((kw) => `
-          <div class="list-row">
-            <span>🔎</span>
-            <span class="mono">*${esc(kw)}*</span>
-            <span style="flex:1"></span>
-            <button class="btn-icon danger" data-del-kw="${esc(kw)}" title="Удалить">🗑</button>
-          </div>`).join("")}</div>` : ""}`;
+        <div id="rulesDomainLists">${buildRulesDomainsListsHtml(r)}</div>`;
     } else if (rulesSubTab === "apps") {
       const procs = r.vpn_process_names || [];
       bodyHtml = `
@@ -593,25 +598,32 @@
     document.getElementById("btnAddVpnDomain")?.addEventListener("click", addVpnFn);
     document.getElementById("newVpnDomain")?.addEventListener("keydown", (e) => { if (e.key === "Enter") addVpnFn(); });
 
+    const bindKeywordInputs = () => {
+      const addKwFn = () => {
+        const inp = document.getElementById("newKeyword");
+        const kw = (inp?.value || "").trim().toLowerCase();
+        if (!kw) return;
+        const draft = ensureRulesDraft();
+        if (!draft.vpn_domain_keywords.includes(kw)) {
+          draft.vpn_domain_keywords.push(kw);
+          rulesDirty = true;
+        }
+        render();
+      };
+      document.getElementById("btnAddKeyword")?.addEventListener("click", addKwFn);
+      document.getElementById("newKeyword")?.addEventListener("keydown", (e) => { if (e.key === "Enter") addKwFn(); });
+    };
+
     document.getElementById("rulesSearchInput")?.addEventListener("input", (e) => {
       rulesSearch = e.target.value;
-      render();
-      const inp = document.getElementById("rulesSearchInput");
-      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      const box = document.getElementById("rulesDomainLists");
+      if (box) {
+        box.innerHTML = buildRulesDomainsListsHtml(ensureRulesDraft());
+        bindKeywordInputs();
+      }
     });
 
-    const addKwFn = () => {
-      const kw = document.getElementById("newKeyword").value.trim().toLowerCase();
-      if (!kw) return;
-      const draft = ensureRulesDraft();
-      if (!draft.vpn_domain_keywords.includes(kw)) {
-        draft.vpn_domain_keywords.push(kw);
-        rulesDirty = true;
-      }
-      render();
-    };
-    document.getElementById("btnAddKeyword")?.addEventListener("click", addKwFn);
-    document.getElementById("newKeyword")?.addEventListener("keydown", (e) => { if (e.key === "Enter") addKwFn(); });
+    bindKeywordInputs();
 
     const addProcess = (raw) => {
       const cleaned = String(raw || "").trim().replace(/^["']+|["']+$/g, "").trim();
@@ -724,7 +736,7 @@
     } catch (_) {}
   }
 
-  function renderConnections(root) {
+  function buildConnectionsBodyHtml() {
     const q = connSearch.toLowerCase();
     const filtered = connections.filter((c) => {
       const isDirect = (c.chains || []).includes("direct");
@@ -787,6 +799,11 @@
           </div>`;
       }).join("")}</div>`;
     }
+    return { filteredCount: filtered.length, bodyHtml };
+  }
+
+  function renderConnections(root) {
+    const { filteredCount, bodyHtml } = buildConnectionsBodyHtml();
 
     root.innerHTML = `
       <div class="page-full">
@@ -804,7 +821,7 @@
             <button class="btn btn-sm" id="btnConnRefresh" title="Обновить">↻</button>
           </div>
           <div class="row" style="gap:18px;">
-            <span class="hint-muted">Активных: ${filtered.length}</span>
+            <span class="hint-muted" id="connActiveCount">Активных: ${filteredCount}</span>
             <span class="hint-muted">Скачано: ${formatBytes(state.download_total)}</span>
             <span class="hint-muted">Отправлено: ${formatBytes(state.upload_total)}</span>
           </div>
@@ -820,20 +837,34 @@
     });
     document.getElementById("connSearchInput").addEventListener("input", (e) => {
       connSearch = e.target.value;
-      render();
-      const inp = document.getElementById("connSearchInput");
-      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      const res = buildConnectionsBodyHtml();
+      const listEl = document.getElementById("connList");
+      if (listEl) listEl.innerHTML = res.bodyHtml;
+      const cntEl = document.getElementById("connActiveCount");
+      if (cntEl) cntEl.textContent = `Активных: ${res.filteredCount}`;
     });
     document.getElementById("btnConnPause").addEventListener("click", () => { connPaused = !connPaused; render(); });
     document.getElementById("btnConnRefresh").addEventListener("click", () => refreshConnections());
     document.getElementById("connList").addEventListener("click", async (e) => {
       const btn = e.target.closest("[data-add-vpn]");
       if (!btn) return;
+      const targetVal = btn.dataset.addVpn;
       localBusy = true; render();
       try {
-        const res = await api("/api/rules/add-target", "POST", { target: btn.dataset.addVpn, apply_immediately: true });
-        rulesDraft = structuredClone(state.rules);
-        rulesDirty = false;
+        const res = await api("/api/rules/add-target", "POST", { target: targetVal, apply_immediately: true });
+        if (!rulesDirty) {
+          rulesDraft = structuredClone(state.rules);
+        } else if (rulesDraft) {
+          // Preserve unsaved edits in Rules draft while merging the newly added target
+          const norm = await api("/api/rules/normalize", "POST", { input: targetVal }).catch(() => null);
+          if (norm?.kind === "ip" && norm.value && !rulesDraft.vpn_ip_cidrs.includes(norm.value)) {
+            rulesDraft.vpn_ip_cidrs.unshift(norm.value);
+            rulesDraft.direct_ip_cidrs = rulesDraft.direct_ip_cidrs.filter((x) => x !== norm.value);
+          } else if (norm?.value && !rulesDraft.vpn_domain_suffixes.includes(norm.value)) {
+            rulesDraft.vpn_domain_suffixes.unshift(norm.value);
+            rulesDraft.direct_domain_suffixes = rulesDraft.direct_domain_suffixes.filter((x) => x !== norm.value);
+          }
+        }
         showToast(res.message);
       } catch (err) { showToast(err.message, true); }
       finally { localBusy = false; render(); }
@@ -1103,13 +1134,46 @@
         profile.name = profile.name.trim();
         profile.server = profile.server.trim();
         profile.sni = profile.sni.trim();
+        profile.server_ports = (profile.server_ports || "").trim().replace(/-/g, ":");
+        profile.hop_interval = (profile.hop_interval || "").trim();
         const errEl = document.getElementById("fErr");
-        if (!profile.name) { errEl.textContent = "Укажи название."; errEl.classList.remove("hidden"); return; }
-        if (!profile.server) { errEl.textContent = "Укажи адрес сервера."; errEl.classList.remove("hidden"); return; }
+        const fail = (msg) => { errEl.textContent = msg; errEl.classList.remove("hidden"); };
+        if (!profile.name) return fail("Укажи название.");
+        if (!profile.server) return fail("Укажи адрес сервера.");
+        if (!Number.isInteger(profile.server_port) || profile.server_port < 1 || profile.server_port > 65535) {
+          return fail("Порт должен быть от 1 до 65535.");
+        }
         if (!profile.sni) profile.sni = profile.server;
-        if (isNew && !profile.id) {
+        if (profile.protocol === "hysteria2") {
+          if (!(profile.password || "").trim()) return fail("Укажи пароль Hysteria 2.");
+          if (profile.server_ports) {
+            const m = /^(\d+):(\d+)$/.exec(profile.server_ports);
+            const p1 = m ? parseInt(m[1], 10) : 0;
+            const p2 = m ? parseInt(m[2], 10) : 0;
+            if (!m || p1 < 1 || p2 > 65535 || p1 > p2) {
+              return fail("Диапазон портов должен быть вида 20000:40000.");
+            }
+          }
+          if (profile.hop_interval && !/^\d+(ms|s|m|h)$/.test(profile.hop_interval)) {
+            return fail("Интервал должен быть вида 30s или 1m.");
+          }
+          if (profile.up_mbps < 0 || profile.down_mbps < 0) {
+            return fail("Скорость не может быть отрицательной.");
+          }
+        } else if (profile.protocol === "anytls") {
+          if (!(profile.password || "").trim()) return fail("Укажи пароль AnyTLS.");
+        } else if (profile.protocol === "vless_httpupgrade") {
+          if (!(profile.uuid || "").trim()) return fail("Укажи UUID для VLESS.");
+        } else if (profile.protocol === "vless_reality") {
+          if (!(profile.uuid || "").trim()) return fail("Укажи UUID для VLESS.");
+          if (!(profile.reality_public_key || "").trim()) return fail("Укажи Public Key (pbk) для REALITY.");
+        }
+        const existingIds = new Set((state.profiles_file?.profiles || []).map((p) => p.id));
+        if (isNew && (!profile.id || existingIds.has(profile.id))) {
           const slug = profile.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 20) || "server";
-          profile.id = `${slug}-${Math.floor(100 + Math.random() * 900)}`;
+          let cand = `${slug}-${Math.floor(100 + Math.random() * 900)}`;
+          while (existingIds.has(cand)) cand = `${slug}-${Math.floor(1000 + Math.random() * 9000)}`;
+          profile.id = cand;
         }
         const next = structuredClone(state.profiles_file);
         if (isNew) {
@@ -1205,20 +1269,27 @@
     document.getElementById("btnRefreshLogs").addEventListener("click", refreshLogs);
   }
 
-  // Background polling
+  // Background polling (non-overlapping setTimeout loop)
   async function poll() {
     try {
+      const prevVpn = state?.status?.vpn_running;
+      const prevApi = state?.status?.clash_api_up;
       const snap = await api("/api/state");
       const prevKey = state ? JSON.stringify([state.status, state.active_outbound_tag, state.available_outbounds, state.ip_result?.ip, state.is_busy, state.checking_ip]) : "";
       applySnapshot(snap);
       const nextKey = JSON.stringify([snap.status, snap.active_outbound_tag, snap.available_outbounds, snap.ip_result?.ip, snap.is_busy, snap.checking_ip]);
       if (prevKey !== nextKey && document.getElementById("modalBackdrop").classList.contains("hidden")) {
         if (activeTab === "dashboard" || activeTab === "servers") render();
+        else if (activeTab === "connections" && (prevVpn !== snap.status.vpn_running || prevApi !== snap.status.clash_api_up)) {
+          if (!snap.status.vpn_running) connections = [];
+          render();
+        }
       }
       if (activeTab === "connections" && !connPaused && snap.status.clash_api_up) {
         await refreshConnections();
       }
     } catch (_) {}
+    setTimeout(poll, 2500);
   }
 
   document.getElementById("modalBackdrop").addEventListener("click", (e) => {
@@ -1233,6 +1304,6 @@
     } catch (err) {
       showToast("Ошибка загрузки состояния: " + err.message, true);
     }
-    setInterval(poll, 2500);
+    setTimeout(poll, 2500);
   })();
 })();

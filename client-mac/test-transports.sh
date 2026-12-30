@@ -1,23 +1,47 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Non-TUN transport test (zero Python dependency when invoked with SkrepaTunnel binary).
+# Non-TUN transport test (zero Python dependency when invoked with SkrepaTunnel builder binary).
 DATA_DIR="${1:-${SKREPA_DATA_DIR:-$HOME/Library/Application Support/SkrepaTunnel}}"
-APP_BIN="${2:-/Applications/SkrepaTunnel.app/Contents/MacOS/SkrepaTunnel}"
+APP_BIN="${2:-/usr/local/libexec/skrepa-builder}"
 SINGBOX="${3:-/usr/local/libexec/skrepa-singbox}"
+PREBUILT_CFG="${4:-}"
 
+if [[ ! -x "$APP_BIN" && -x "/Applications/SkrepaTunnel.app/Contents/MacOS/SkrepaTunnel" ]]; then
+  APP_BIN="/Applications/SkrepaTunnel.app/Contents/MacOS/SkrepaTunnel"
+fi
 if [[ ! -x "$SINGBOX" && -x "/opt/homebrew/bin/sing-box" ]]; then
   SINGBOX="/opt/homebrew/bin/sing-box"
 fi
 
-CFG="${DATA_DIR}/secrets/client-socks-test.json"
-LOG="/tmp/skrepa-test-transports.log"
+if [[ ! -x "$SINGBOX" ]]; then
+  echo "ERROR: sing-box binary not found at $SINGBOX" >&2
+  exit 1
+fi
+if [[ ! -x "$APP_BIN" ]]; then
+  echo "ERROR: SkrepaTunnel binary not found at $APP_BIN" >&2
+  exit 1
+fi
 
-"$APP_BIN" --build-config --data-dir "$DATA_DIR" --singbox "$SINGBOX" >/dev/null
+LOG=$(mktemp /tmp/skrepa-test-transports.XXXXXX.log)
+SB_PID=""
+cleanup() {
+  if [[ -n "$SB_PID" ]]; then
+    kill "$SB_PID" 2>/dev/null || true
+  fi
+  rm -f "$LOG"
+}
+trap cleanup EXIT
+
+if [[ -n "$PREBUILT_CFG" && -f "$PREBUILT_CFG" ]]; then
+  CFG="$PREBUILT_CFG"
+else
+  CFG="${DATA_DIR}/secrets/client-socks-test.json"
+  "$APP_BIN" --build-config --data-dir "$DATA_DIR" --singbox "$SINGBOX" >/dev/null
+fi
 
 "$SINGBOX" run -c "$CFG" > "$LOG" 2>&1 &
 SB_PID=$!
-trap 'kill "$SB_PID" 2>/dev/null || true' EXIT
 
 sleep 2
 if ! kill -0 "$SB_PID" 2>/dev/null; then

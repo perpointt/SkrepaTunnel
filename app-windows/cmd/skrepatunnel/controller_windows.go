@@ -43,9 +43,11 @@ func ElevateSelf(dataDir string) error {
 	if err != nil {
 		return err
 	}
+	// Strip trailing backslashes so Windows CommandLineToArgvW doesn't escape the closing quote
+	cleanDir := strings.TrimRight(dataDir, `\/`)
 	verb, _ := windows.UTF16PtrFromString("runas")
 	file, _ := windows.UTF16PtrFromString(exePath)
-	argsStr := fmt.Sprintf(`--data-dir "%s" --elevated-relaunch`, dataDir)
+	argsStr := fmt.Sprintf(`--data-dir "%s" --elevated-relaunch`, cleanDir)
 	args, _ := windows.UTF16PtrFromString(argsStr)
 	dir, _ := windows.UTF16PtrFromString(filepath.Dir(exePath))
 
@@ -81,6 +83,9 @@ type SystemController struct {
 	cachedSvc   string
 	cachedDNS   string
 	netFetched  time.Time
+	ksMu        sync.Mutex
+	cachedKS    bool
+	ksFetched   time.Time
 }
 
 func NewSystemController(paths AppPaths) *SystemController {
@@ -91,11 +96,11 @@ func (c *SystemController) Status(clash *ClashClient) CtlStatus {
 	c.mu.Lock()
 	pid := 0
 	running := false
+	// c.proc is cleared under c.mu by the reaper goroutine as soon as p.Wait() returns;
+	// never touch c.proc.ProcessState concurrently with p.Wait() (data race).
 	if c.proc != nil && c.proc.Process != nil {
-		if c.proc.ProcessState == nil {
-			pid = c.proc.Process.Pid
-			running = true
-		}
+		pid = c.proc.Process.Pid
+		running = true
 	}
 	c.mu.Unlock()
 
@@ -105,7 +110,7 @@ func (c *SystemController) Status(clash *ClashClient) CtlStatus {
 		running = true
 	}
 
-	ksEnabled := c.isKillSwitchMarked()
+	ksEnabled, fwLoaded := c.detectKillSwitchState(false)
 	iface, svc, dns := c.detectPhysicalNetCached(false)
 
 	_, sbErr := os.Stat(c.paths.Singbox)
@@ -115,7 +120,7 @@ func (c *SystemController) Status(clash *ClashClient) CtlStatus {
 		VpnRunning:        running,
 		PID:               pid,
 		KillSwitchEnabled: ksEnabled,
-		FirewallLoaded:    ksEnabled,
+		FirewallLoaded:    fwLoaded,
 		ClashApiUp:        clashUp,
 		ActiveInterface:   iface,
 		NetworkService:    svc,
@@ -136,6 +141,40 @@ func (c *SystemController) isKillSwitchMarked() bool {
 		return false
 	}
 	return st.Enabled
+}
+
+// detectKillSwitchState verifies actual Windows Firewall rule presence (cached) rather than
+// blindly trusting killswitch-state.json (which can be stale after uninstall or external reset).
+func (c *SystemController) detectKillSwitchState(force bool) (enabled bool, fwLoaded bool) {
+	marked := c.isKillSwitchMarked()
+	c.ksMu.Lock()
+	if !force && time.Since(c.ksFetched) < 15*time.Second && !c.ksFetched.IsZero() {
+		fwLoaded = c.cachedKS
+		c.ksMu.Unlock()
+		return fwLoaded, fwLoaded
+	}
+	c.ksMu.Unlock()
+
+	_, err := runNetsh("advfirewall", "firewall", "show", "rule", "name=SkrepaTunnel-KS-SingBox")
+	fwLoaded = (err == nil)
+
+	c.ksMu.Lock()
+	c.cachedKS = fwLoaded
+	c.ksFetched = time.Now()
+	c.ksMu.Unlock()
+
+	// Self-heal stale state file if rules were removed externally (e.g., emergency-reset.bat or Uninstall)
+	if marked && !fwLoaded {
+		_ = os.Remove(c.paths.KSStatePath())
+	}
+	return fwLoaded, fwLoaded
+}
+
+func (c *SystemController) invalidateKSCache(val bool) {
+	c.ksMu.Lock()
+	c.cachedKS = val
+	c.ksFetched = time.Now()
+	c.ksMu.Unlock()
 }
 
 func (c *SystemController) detectPhysicalNetCached(force bool) (iface, service, dns string) {
@@ -332,6 +371,7 @@ func (c *SystemController) KillSwitchOn() error {
 	}
 
 	_ = writeJSONAtomic(c.paths.KSStatePath(), ksStateFile{Enabled: true, UpdatedAt: time.Now()}, 0o644)
+	c.invalidateKSCache(true)
 	return nil
 }
 
@@ -342,6 +382,7 @@ func (c *SystemController) KillSwitchOff() error {
 	_, _ = runNetsh("advfirewall", "set", "allprofiles", "firewallpolicy", "blockinbound,allowoutbound")
 	c.deleteAllKSRules()
 	_ = os.Remove(c.paths.KSStatePath())
+	c.invalidateKSCache(false)
 	return nil
 }
 
@@ -351,6 +392,7 @@ func (c *SystemController) EmergencyOff() error {
 		_, _ = runNetsh("advfirewall", "set", "allprofiles", "firewallpolicy", "blockinbound,allowoutbound")
 		c.deleteAllKSRules()
 		_ = os.Remove(c.paths.KSStatePath())
+		c.invalidateKSCache(false)
 	}
 	flushWindowsDNS()
 	return nil

@@ -51,23 +51,20 @@ REMOTE_SCRIPT="/tmp/skrepa-deploy-singbox-$$.sh"
 
 echo ""
 echo "=== 2. Syncing Entry VPS (${SSH_TARGET}) ==="
-scp -q "${SSH_OPTS[@]}" \
-  "${SECRETS_DIR}/tenants.json" "${SSH_TARGET}:/root/.tenants.json"
-scp -q "${SSH_OPTS[@]}" \
-  "${SECRETS_DIR}/server-secrets.json" "${SSH_TARGET}:/root/.server-secrets.json"
-scp -q "${SSH_OPTS[@]}" \
-  "${SCRIPT_DIR}/deploy-singbox.sh" "${SSH_TARGET}:${REMOTE_SCRIPT}"
+# Upload temporary secret files with mode 0600 from creation (no 0644 window)
+ssh "${SSH_OPTS[@]}" "${SSH_TARGET}" "umask 077 && cat > /root/.tenants.json" < "${SECRETS_DIR}/tenants.json"
+ssh "${SSH_OPTS[@]}" "${SSH_TARGET}" "umask 077 && cat > /root/.server-secrets.json" < "${SECRETS_DIR}/server-secrets.json"
+ssh "${SSH_OPTS[@]}" "${SSH_TARGET}" "umask 077 && cat > $(printf '%q' "${REMOTE_SCRIPT}")" < "${SCRIPT_DIR}/deploy-singbox.sh"
 
 DEPLOY_FLAG="--singbox-only"
 if [[ "$FULL_DEPLOY" == "1" ]]; then
   DEPLOY_FLAG=""
 fi
 
+REMOTE_CMD="bash $(printf '%q' "${REMOTE_SCRIPT}") ${DEPLOY_FLAG} $(printf '%q' "${DOMAIN_DIRECT}") $(printf '%q' "${DOMAIN_CDN}"); rc=\$?; rm -f $(printf '%q' "${REMOTE_SCRIPT}") /root/.tenants.json /root/.server-secrets.json; exit \$rc"
+
 set +e
-ssh "${SSH_OPTS[@]}" "${SSH_TARGET}" \
-  "chmod 600 /root/.tenants.json /root/.server-secrets.json && chmod 700 '${REMOTE_SCRIPT}'; \
-   bash '${REMOTE_SCRIPT}' ${DEPLOY_FLAG} '${DOMAIN_DIRECT}' '${DOMAIN_CDN}'; rc=\$?; \
-   rm -f '${REMOTE_SCRIPT}' /root/.tenants.json /root/.server-secrets.json; exit \$rc"
+ssh "${SSH_OPTS[@]}" "${SSH_TARGET}" "$REMOTE_CMD"
 SSH_RC=$?
 set -e
 

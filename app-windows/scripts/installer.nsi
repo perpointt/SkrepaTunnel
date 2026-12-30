@@ -75,9 +75,9 @@ FunctionEnd
 Section "${APP_NAME} (основные файлы)" SecCore
   SectionIn RO
 
-  ; Stop running instances cleanly on upgrade
+  ; Stop running instances cleanly on upgrade (only sing-box launched with our client-config.json)
   nsExec::ExecToLog 'taskkill /F /IM ${APP_EXE}'
-  nsExec::ExecToLog 'taskkill /F /IM sing-box.exe'
+  nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-CimInstance Win32_Process -Filter \"Name='sing-box.exe'\" -ErrorAction SilentlyContinue | Where-Object { $$_.CommandLine -like '*client-config.json*' } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"`
   Sleep 400
 
   SetOutPath "$INSTDIR"
@@ -135,7 +135,7 @@ SectionEnd
 Section "Uninstall"
   ; Stop VPN & clear Windows Firewall Kill Switch safely before uninstalling
   nsExec::ExecToLog 'taskkill /F /IM ${APP_EXE}'
-  nsExec::ExecToLog 'taskkill /F /IM sing-box.exe'
+  nsExec::ExecToLog `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-CimInstance Win32_Process -Filter \"Name='sing-box.exe'\" -ErrorAction SilentlyContinue | Where-Object { $$_.CommandLine -like '*client-config.json*' } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"`
   nsExec::ExecToLog 'netsh advfirewall set allprofiles firewallpolicy blockinbound,allowoutbound'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="SkrepaTunnel-KS-SingBox"'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="SkrepaTunnel-KS-TUN"'
@@ -146,6 +146,10 @@ Section "Uninstall"
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="SkrepaTunnel-KS-LAN-ICMPv6"'
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="SkrepaTunnel-KS-Loopback"'
   nsExec::ExecToLog 'ipconfig /flushdns'
+  ; Clear Kill Switch state marker for current user so a future reinstall never shows stale KS=ON
+  SetShellVarContext current
+  Delete "$APPDATA\SkrepaTunnel\killswitch-state.json"
+  SetShellVarContext all
   Sleep 400
 
   ; Remove shortcuts

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,10 @@ import (
 	"strings"
 	"testing"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestNormalizeDomainAndIP(t *testing.T) {
 	if got := NormalizeDomain("https://www.Example.COM:8443/path?a=1"); got != "example.com" {
@@ -76,6 +82,20 @@ func TestURIParser(t *testing.T) {
 	if p4.Protocol != "vless_reality" || p4.RealityPublicKey != "PUBKEY" || p4.RealityShortID != "abcd1234" {
 		t.Fatalf("unexpected vless reality profile: %+v", p4)
 	}
+
+	// Distinct host vs sni on VLESS HTTPUpgrade must preserve both
+	p5, err := ParseURI("vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?type=httpupgrade&security=tls&sni=edge.example.com&host=cdn.example.com&path=%2Fws#SplitHost")
+	if err != nil {
+		t.Fatalf("vless split host parse error: %v", err)
+	}
+	if p5.SNI != "edge.example.com" || p5.TransportHost != "cdn.example.com" {
+		t.Fatalf("expected sni=edge.example.com transport_host=cdn.example.com, got %+v", p5)
+	}
+
+	// Unsupported plain VLESS TCP/TLS (non-REALITY, non-HTTPUpgrade/WS) must return explicit error
+	if _, err := ParseURI("vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?security=tls&type=tcp#PlainTLS"); !errors.Is(err, ErrUnsupportedVlessMode) {
+		t.Fatalf("expected ErrUnsupportedVlessMode, got %v", err)
+	}
 }
 
 func TestConfigBuilderAndSingBoxCheck(t *testing.T) {
@@ -140,6 +160,45 @@ func TestConfigBuilderAndSingBoxCheck(t *testing.T) {
 	if pCount != 4 {
 		t.Fatalf("expected 4 profiles, got %d", pCount)
 	}
+
+	// Verify generated client-config.json routes process_name DNS via dns-vpn and scopes UDP/443 reject (not global)
+	rawCfg, err := os.ReadFile(paths.ClientCfgPath())
+	if err != nil {
+		t.Fatalf("read client-config.json: %v", err)
+	}
+	var parsedCfg map[string]any
+	if err := json.Unmarshal(rawCfg, &parsedCfg); err != nil {
+		t.Fatalf("unmarshal client-config.json: %v", err)
+	}
+	dnsObj := parsedCfg["dns"].(map[string]any)
+	foundProcDNS := false
+	for _, r := range dnsObj["rules"].([]any) {
+		rm := r.(map[string]any)
+		if _, ok := rm["process_name"]; ok && rm["server"] == "dns-vpn" {
+			foundProcDNS = true
+		}
+	}
+	if !foundProcDNS {
+		t.Fatalf("dns.rules missing process_name -> dns-vpn rule (DNS leak for VPN apps)")
+	}
+	routeObj := parsedCfg["route"].(map[string]any)
+	for _, r := range routeObj["rules"].([]any) {
+		rm := r.(map[string]any)
+		if rm["network"] == "udp" && rm["action"] == "reject" && len(rm) == 3 {
+			t.Fatalf("found global unscoped udp/443 reject rule: %v", rm)
+		}
+	}
+
+	// Verify BuildTestConfigOnly does not overwrite client-config.json
+	origClientCfg := string(rawCfg)
+	if _, err := BuildTestConfigOnly(paths, singboxBin); err != nil {
+		t.Fatalf("BuildTestConfigOnly failed: %v", err)
+	}
+	afterClientCfg, _ := os.ReadFile(paths.ClientCfgPath())
+	if string(afterClientCfg) != origClientCfg {
+		t.Fatalf("BuildTestConfigOnly unexpectedly modified client-config.json")
+	}
+
 	t.Logf("Validated sing-box 1.14 configs successfully (%d profiles, %d rule_sets, singbox=%q)", pCount, rsCount, singboxBin)
 }
 
@@ -283,5 +342,79 @@ func TestNormalizeProcessNames(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("got[%d] = %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+func TestHTTPHandlerHardeningAndSRSValidation(t *testing.T) {
+	tmp := t.TempDir()
+	state := NewAppState(AppPaths{ExeDir: tmp, DataDir: tmp})
+	uiSubFS, err := fs.Sub(embeddedUI, "ui")
+	if err != nil {
+		t.Fatalf("fs.Sub ui: %v", err)
+	}
+	const tok = "testtoken123"
+	handler := state.HTTPHandler(tok, uiSubFS, nil, nil)
+
+	// Non-loopback Host header (DNS rebinding) must be rejected with 403
+	reqBadHost := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqBadHost.Host = "evil.attacker.com:12345"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, reqBadHost)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-loopback Host status = %d, want 403", rec.Code)
+	}
+
+	// Non-loopback Origin header on API must be rejected with 403
+	reqBadOrigin := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	reqBadOrigin.Header.Set("X-Skrepa-Token", tok)
+	reqBadOrigin.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, reqBadOrigin)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-loopback Origin status = %d, want 403", rec.Code)
+	}
+
+	// GET to POST-only endpoint must return 405 Method Not Allowed (not 200 empty)
+	reqWrongMethod := httptest.NewRequest(http.MethodGet, "/api/vpn/toggle", nil)
+	reqWrongMethod.Header.Set("X-Skrepa-Token", tok)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, reqWrongMethod)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/vpn/toggle status = %d, want 405", rec.Code)
+	}
+
+	// downloadRuleSet must reject non-SRS HTML block pages without overwriting an existing .srs file
+	mockClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			body := "SRS\x02payload-bytes"
+			if r.URL.Path == "/bad" {
+				body = "<html>ISP Block Page</html>"
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewBufferString(body)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+
+	dst := filepath.Join(tmp, "test.srs")
+	origContent := "SRS\x02original"
+	if err := os.WriteFile(dst, []byte(origContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := downloadRuleSet(mockClient, "https://rules.test/bad", dst); err == nil {
+		t.Fatalf("expected error for invalid SRS magic header")
+	}
+	gotBytes, _ := os.ReadFile(dst)
+	if string(gotBytes) != origContent {
+		t.Fatalf("existing .srs file was corrupted after failed download: %q", string(gotBytes))
+	}
+	if err := downloadRuleSet(mockClient, "https://rules.test/good", dst); err != nil {
+		t.Fatalf("expected valid SRS download to succeed: %v", err)
+	}
+	gotBytes, _ = os.ReadFile(dst)
+	if string(gotBytes) != "SRS\x02payload-bytes" {
+		t.Fatalf("unexpected downloaded .srs content: %q", string(gotBytes))
 	}
 }

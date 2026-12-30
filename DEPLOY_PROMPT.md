@@ -217,7 +217,7 @@ python3 ./server-entry/manage-tenants.py upsert-socks \
 python3 ./server-entry/manage-tenants.py list
 
 # Временно отключить / включить пользователя (после этого обязательно sync.sh)
-python3 ./server-entry/manage-tenants.py set-enabled <tenant_id> off
+python3 ./server-entry/manage-tenants.py set-enabled --id <tenant_id> --state off
 ./server-entry/sync.sh
 
 # Прогнать безопасный non-TUN тест всех тенантов и их скоростей (сеть Mac и PF не трогаются)
@@ -288,7 +288,7 @@ python3 ./server-entry/manage-tenants.py set-enabled <tenant_id> off
 
 ````markdown
 Выполни ротацию/отключение тенанта `<tenant_id>` на Entry VPS в проекте SkrepaTunnel без затрагивания остальных пользователей и без изменения сети Mac:
-- Для отключения: `python3 ./server-entry/manage-tenants.py set-enabled <tenant_id> off && ./server-entry/sync.sh --test`.
+- Для отключения: `python3 ./server-entry/manage-tenants.py set-enabled --id <tenant_id> --state off && ./server-entry/sync.sh --test`.
 - Для ротации ключей на Exit VPS: `./server-exit/provision.sh <tenant_id> root@<EXIT_VPS_IP> --name "<DISPLAY_NAME>" --force-rotate` (плюс `--skip-hardening` при необходимости), затем `./server-entry/sync.sh --test`.
 - Для ротации входных паролей на Entry VPS: удали блок `users.<tenant_id>` из `secrets/server-secrets.json` (не трогая остальных пользователей), затем запусти `./server-entry/sync.sh --test` и передай пользователю обновлённый `secrets/clients/<tenant_id>-links.txt`.
 ````

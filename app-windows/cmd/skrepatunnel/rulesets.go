@@ -64,6 +64,23 @@ func downloadRuleSet(client *http.Client, rawURL, dst string) error {
 	if err != nil {
 		return err
 	}
+	// Verify sing-box binary rule-set magic header ("SRS") before replacing working file
+	var magic [3]byte
+	if _, err := io.ReadFull(resp.Body, magic[:]); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("некорректный ответ (файл слишком короткий)")
+	}
+	if string(magic[:]) != "SRS" {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("неверный формат .srs (возможна заглушка провайдера)")
+	}
+	if _, err := f.Write(magic[:]); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
 	n, err := io.Copy(f, resp.Body)
 	closeErr := f.Close()
 	if err != nil || closeErr != nil || n == 0 {

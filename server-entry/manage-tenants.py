@@ -210,17 +210,21 @@ def cmd_upsert_socks(args) -> int:
 
 
 def cmd_set_enabled(args) -> int:
+    tid = args.id or args.pos_id
+    state = args.state or args.pos_state
+    if not tid or state not in ("on", "off"):
+        raise SystemExit("Usage: manage-tenants.py set-enabled <tenant_id> {on|off} (or --id <id> --state {on|off})")
     data = json.load(open(TENANTS_PATH))
     found = False
     for t in data.get("tenants", []):
-        if t.get("id") == args.id:
-            t["enabled"] = args.state == "on"
+        if t.get("id") == tid:
+            t["enabled"] = state == "on"
             found = True
             break
     if not found:
-        raise SystemExit(f"ERROR: tenant '{args.id}' not found in {TENANTS_PATH}")
+        raise SystemExit(f"ERROR: tenant '{tid}' not found in {TENANTS_PATH}")
     write_secret_json(TENANTS_PATH, data)
-    print(f"OK: tenant '{args.id}' enabled={args.state == 'on'}")
+    print(f"OK: tenant '{tid}' enabled={state == 'on'}")
     return 0
 
 
@@ -614,8 +618,10 @@ def main() -> int:
     p_socks.add_argument("--cred-file", required=True)
 
     p_en = sub.add_parser("set-enabled", help="Enable or disable a tenant")
-    p_en.add_argument("--id", required=True)
-    p_en.add_argument("--state", choices=["on", "off"], required=True)
+    p_en.add_argument("pos_id", nargs="?", default="")
+    p_en.add_argument("pos_state", nargs="?", choices=["on", "off"], default=None)
+    p_en.add_argument("--id", default="")
+    p_en.add_argument("--state", choices=["on", "off"], default=None)
 
     args = parser.parse_args()
     handlers = {

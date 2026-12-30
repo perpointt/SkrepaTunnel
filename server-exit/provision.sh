@@ -88,14 +88,11 @@ chmod 600 "$TMP_INFO"
 trap 'rm -f "$TMP_INFO"' EXIT
 
 echo "=== 1. Uploading and running setup-exit-reality.sh on ${SSH_TARGET} ==="
-scp -q "${SSH_OPTS[@]}" "${SCRIPT_DIR}/setup-exit-reality.sh" "${SSH_TARGET}:${REMOTE_SCRIPT}"
+ssh "${SSH_OPTS[@]}" "${SSH_TARGET}" "umask 077 && cat > $(printf '%q' "${REMOTE_SCRIPT}")" < "${SCRIPT_DIR}/setup-exit-reality.sh"
 
-# Run remote setup and clean up temporary script even on failure
-ssh "${SSH_OPTS[@]}" "${SSH_TARGET}" \
-  "chmod 700 '${REMOTE_SCRIPT}'; \
-   SNI='${SNI}' LISTEN_PORT='${LISTEN_PORT}' LOCK_TO_ENTRY_IP='${LOCK_TO_ENTRY_IP}' \
-   SKIP_HARDENING='${SKIP_HARDENING}' FORCE_ROTATE='${FORCE_ROTATE}' \
-   bash '${REMOTE_SCRIPT}'; rc=\$?; rm -f '${REMOTE_SCRIPT}'; exit \$rc"
+# Run remote setup with properly shell-escaped env vars and clean up temporary script even on failure
+REMOTE_CMD="SNI=$(printf '%q' "${SNI}") LISTEN_PORT=$(printf '%q' "${LISTEN_PORT}") LOCK_TO_ENTRY_IP=$(printf '%q' "${LOCK_TO_ENTRY_IP}") SKIP_HARDENING=$(printf '%q' "${SKIP_HARDENING}") FORCE_ROTATE=$(printf '%q' "${FORCE_ROTATE}") bash $(printf '%q' "${REMOTE_SCRIPT}"); rc=\$?; rm -f $(printf '%q' "${REMOTE_SCRIPT}"); exit \$rc"
+ssh "${SSH_OPTS[@]}" "${SSH_TARGET}" "$REMOTE_CMD"
 
 echo "=== 2. Fetching Exit client metadata (no private key) ==="
 scp -q "${SSH_OPTS[@]}" "${SSH_TARGET}:/etc/sing-box/exit-client-info.json" "$TMP_INFO"

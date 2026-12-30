@@ -62,8 +62,7 @@ echo "=== 3. Target sites check ==="
 for site in \
   "https://chatgpt.com/cdn-cgi/trace" \
   "https://claude.ai/cdn-cgi/trace" \
-  "https://www.reddit.com/" \
-  "https://bogdanovmedia.ru/check"; do
+  "https://www.reddit.com/"; do
   code=$(curl -sS -o /dev/null -w "%{http_code} time=%{time_total}s" --max-time 15 -A "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" $ACTIVE_FLAG "$ACTIVE_URL" --proxy-user "${USER}:${PASS}" "$site" || echo "ERR")
   echo "$site -> $code"
 done

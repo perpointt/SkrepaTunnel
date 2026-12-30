@@ -3,7 +3,7 @@ import Foundation
 // MARK: - Paths
 
 enum AppPaths {
-    static let requiredHelperVersion = 2
+    static let requiredHelperVersion = 3
 
     static let dataDir: String = {
         if let env = ProcessInfo.processInfo.environment["SKREPA_DATA_DIR"], !env.isEmpty {
@@ -20,6 +20,7 @@ enum AppPaths {
 
     static let helperPath = "/usr/local/libexec/skrepa-ctl"
     static let installedSingboxPath = "/usr/local/libexec/skrepa-singbox"
+    static let installedBuilderPath = "/usr/local/libexec/skrepa-builder"
     static let clashBaseURL = "http://127.0.0.1:9090"
 
     static var appBundlePath: String {
@@ -238,6 +239,7 @@ struct ServerProfile: Codable, Identifiable, Equatable {
     var serverPorts: String
     var hopInterval: String
     var sni: String
+    var transportHost: String
     var password: String
     var obfsPassword: String
     var uuid: String
@@ -259,6 +261,7 @@ struct ServerProfile: Codable, Identifiable, Equatable {
         case serverPorts = "server_ports"
         case hopInterval = "hop_interval"
         case sni
+        case transportHost = "transport_host"
         case password
         case obfsPassword = "obfs_password"
         case uuid
@@ -287,6 +290,7 @@ struct ServerProfile: Codable, Identifiable, Equatable {
             serverPorts: protocolType == .hysteria2 ? "20000:40000" : "",
             hopInterval: "30s",
             sni: "",
+            transportHost: "",
             password: "",
             obfsPassword: "",
             uuid: "",
@@ -303,6 +307,7 @@ struct ServerProfile: Codable, Identifiable, Equatable {
     init(
         id: String, name: String, protocolType: String, enabled: Bool, server: String,
         serverPort: Int, serverPorts: String, hopInterval: String, sni: String,
+        transportHost: String = "",
         password: String, obfsPassword: String, uuid: String, path: String,
         upMbps: Int, downMbps: Int, fingerprint: String,
         realityPublicKey: String, realityShortId: String, notes: String
@@ -316,6 +321,7 @@ struct ServerProfile: Codable, Identifiable, Equatable {
         self.serverPorts = serverPorts
         self.hopInterval = hopInterval
         self.sni = sni
+        self.transportHost = transportHost
         self.password = password
         self.obfsPassword = obfsPassword
         self.uuid = uuid
@@ -339,6 +345,7 @@ struct ServerProfile: Codable, Identifiable, Equatable {
         serverPorts = try c.decodeIfPresent(String.self, forKey: .serverPorts) ?? ""
         hopInterval = try c.decodeIfPresent(String.self, forKey: .hopInterval) ?? "30s"
         sni = try c.decodeIfPresent(String.self, forKey: .sni) ?? ""
+        transportHost = try c.decodeIfPresent(String.self, forKey: .transportHost) ?? ""
         password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
         obfsPassword = try c.decodeIfPresent(String.self, forKey: .obfsPassword) ?? ""
         uuid = try c.decodeIfPresent(String.self, forKey: .uuid) ?? ""
@@ -450,6 +457,7 @@ enum URIImportError: LocalizedError {
     case unsupportedScheme
     case invalidURL
     case missingHost
+    case unsupportedVlessMode
 
     var errorDescription: String? {
         switch self {
@@ -459,6 +467,8 @@ enum URIImportError: LocalizedError {
             return "Не удалось разобрать ссылку. Проверь, что она скопирована целиком."
         case .missingHost:
             return "В ссылке не найден адрес сервера."
+        case .unsupportedVlessMode:
+            return "Поддерживаются только VLESS + REALITY и VLESS + HTTPUpgrade/WS."
         }
     }
 }
@@ -537,24 +547,16 @@ enum URIParser {
                 p.server = host
                 p.serverPort = port
                 p.uuid = user
-                p.sni = query["sni"] ?? query["host"] ?? host
+                let sniVal = query["sni"] ?? ""
+                let hostVal = query["host"] ?? ""
+                p.sni = !sniVal.isEmpty ? sniVal : (!hostVal.isEmpty ? hostVal : host)
+                p.transportHost = !hostVal.isEmpty ? hostVal : p.sni
                 p.path = (query["path"] ?? "/").removingPercentEncoding ?? "/"
                 p.fingerprint = query["fp"] ?? "chrome"
                 p.notes = "Импортировано из VLESS HTTPUpgrade URI"
                 return p
             } else {
-                var p = ServerProfile.empty(protocolType: .vlessReality)
-                p.id = slug
-                p.name = title
-                p.server = host
-                p.serverPort = port
-                p.uuid = user
-                p.sni = query["sni"] ?? host
-                p.fingerprint = query["fp"] ?? "chrome"
-                p.realityPublicKey = query["pbk"] ?? ""
-                p.realityShortId = query["sid"] ?? ""
-                p.notes = "Импортировано из VLESS URI"
-                return p
+                throw URIImportError.unsupportedVlessMode
             }
 
         default:
@@ -562,7 +564,13 @@ enum URIParser {
         }
     }
 
+    static let reservedTags: Set<String> = ["proxy-select", "proxy-auto", "direct"]
+
     static func makeSlug(from text: String) -> String {
+        makeUniqueSlug(from: text, existingIds: [])
+    }
+
+    static func makeUniqueSlug(from text: String, existingIds: Set<String>) -> String {
         let allowed = text.lowercased().map { ch -> Character in
             (ch.isASCII && (ch.isLetter || ch.isNumber)) ? ch : "-"
         }
@@ -570,7 +578,14 @@ enum URIParser {
             .split(separator: "-")
             .joined(separator: "-")
         let base = collapsed.isEmpty ? "server" : String(collapsed.prefix(20))
-        return "\(base)-\(Int.random(in: 100...999))"
+        let blocked = existingIds.union(reservedTags)
+        for _ in 0..<64 {
+            let cand = "\(base)-\(Int.random(in: 100...999))"
+            if !blocked.contains(cand) {
+                return cand
+            }
+        }
+        return "\(base)-\(UUID().uuidString.prefix(8).lowercased())"
     }
 }
 
@@ -666,6 +681,11 @@ enum Formatters {
         }
 
         return nil
+    }
+
+    static func isValidIP(_ s: String) -> Bool {
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return canonicalIPv4(trimmed) != nil || canonicalIPv6(trimmed) != nil
     }
 
     private static func canonicalIPv4(_ s: String) -> String? {

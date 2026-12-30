@@ -48,7 +48,9 @@ EOF
 systemctl restart systemd-journald
 
 echo "=== 4. Harden SSH (key-only) & enable fail2ban ==="
-cat > /etc/ssh/sshd_config.d/99-vpn-hardening.conf <<'EOF'
+# Prefix 00- ensures first-match wins ahead of cloud-init (e.g. 50-cloud-init.conf)
+rm -f /etc/ssh/sshd_config.d/99-vpn-hardening.conf
+cat > /etc/ssh/sshd_config.d/00-vpn-hardening.conf <<'EOF'
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password

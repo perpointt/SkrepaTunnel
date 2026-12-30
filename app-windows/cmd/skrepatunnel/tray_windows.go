@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -89,9 +90,10 @@ var (
 	procLoadImageW           = modUser32.NewProc("LoadImageW")
 	procSetWindowLongPtrW    = modUser32.NewProc("SetWindowLongPtrW")
 	procCallWindowProcW      = modUser32.NewProc("CallWindowProcW")
-	procFindWindowW          = modUser32.NewProc("FindWindowW")
-	procGetOpenFileNameW     = modComdlg32.NewProc("GetOpenFileNameW")
-	procCommDlgExtendedError = modComdlg32.NewProc("CommDlgExtendedError")
+	procFindWindowW              = modUser32.NewProc("FindWindowW")
+	procChangeWindowMsgFilterEx  = modUser32.NewProc("ChangeWindowMessageFilterEx")
+	procGetOpenFileNameW         = modComdlg32.NewProc("GetOpenFileNameW")
+	procCommDlgExtendedError     = modComdlg32.NewProc("CommDlgExtendedError")
 
 	pickExeMu sync.Mutex
 )
@@ -431,25 +433,47 @@ func encodeMultiSZ(s string) []uint16 {
 	return out
 }
 
+// AllowWindowMessageFromLowerIL permits wmShowMain to cross Windows UIPI from a
+// non-elevated shortcut launch into an elevated SkrepaTunnel window.
+func AllowWindowMessageFromLowerIL(hwnd uintptr, msg uint32) {
+	if hwnd == 0 {
+		return
+	}
+	const msgfltAllow = 1
+	_, _, _ = procChangeWindowMsgFilterEx.Call(hwnd, uintptr(msg), msgfltAllow, 0)
+}
+
 // AcquireSingleInstance acquires a named mutex; if already running (and not an elevated relaunch),
-// wakes up the existing window and returns (0, false).
+// wakes up the existing window and returns (0, false). During elevated relaunch, waits briefly
+// for the non-elevated predecessor to exit and then acquires the mutex so duplicates are prevented.
 func AcquireSingleInstance(elevatedRelaunch bool) (windows.Handle, bool) {
-	if elevatedRelaunch {
-		return 0, true
-	}
 	name, _ := windows.UTF16PtrFromString("Local\\SkrepaTunnelSingleInstanceMutex")
-	h, err := windows.CreateMutex(nil, false, name)
-	if err == windows.ERROR_ALREADY_EXISTS {
-		if h != 0 {
-			_ = windows.CloseHandle(h)
+	attempts := 1
+	if elevatedRelaunch {
+		attempts = 15 // up to ~3s for predecessor to exit
+	}
+	for i := 0; i < attempts; i++ {
+		h, err := windows.CreateMutex(nil, false, name)
+		if err == windows.ERROR_ALREADY_EXISTS {
+			if h != 0 {
+				_ = windows.CloseHandle(h)
+			}
+			if elevatedRelaunch && i < attempts-1 {
+				time.Sleep(200 * time.Millisecond)
+				continue
+			}
+			if !elevatedRelaunch {
+				wakeExistingWindow()
+				return 0, false
+			}
+			return 0, true
 		}
-		wakeExistingWindow()
-		return 0, false
+		if err != nil {
+			return 0, true
+		}
+		return h, true
 	}
-	if err != nil {
-		return 0, true
-	}
-	return h, true
+	return 0, true
 }
 
 func wakeExistingWindow() {

@@ -10,8 +10,8 @@ if %errorlevel% neq 0 (
     exit /b
 )
 
-echo [1/4] Останавливаем sing-box.exe...
-taskkill /F /IM sing-box.exe >nul 2>&1
+echo [1/4] Останавливаем sing-box.exe SkrepaTunnel...
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='sing-box.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*client-config.json*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
 
 echo [2/4] Восстанавливаем политику Windows Firewall...
 netsh advfirewall set allprofiles firewallpolicy blockinbound,allowoutbound >nul 2>&1
@@ -30,8 +30,10 @@ for %%R in (
     netsh advfirewall firewall delete rule name="%%R" >nul 2>&1
 )
 
-if exist "%APPDATA%\SkrepaTunnel\killswitch-state.json" (
-    del /F /Q "%APPDATA%\SkrepaTunnel\killswitch-state.json" >nul 2>&1
+for /D %%U in ("%SystemDrive%\Users\*") do (
+    if exist "%%~fU\AppData\Roaming\SkrepaTunnel\killswitch-state.json" (
+        del /F /Q "%%~fU\AppData\Roaming\SkrepaTunnel\killswitch-state.json" >nul 2>&1
+    )
 )
 
 echo [4/4] Сбрасываем кэш DNS...

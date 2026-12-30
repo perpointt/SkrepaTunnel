@@ -11,8 +11,16 @@ REFILTER="https://github.com/1andrevich/Re-filter-lists/releases/latest/download
 download_one() {
   local tag="$1"
   local url="$2"
-  local tmp="${DEST}/${tag}.srs.tmp"
-  if curl -fsSL --max-time 25 "$url" -o "$tmp" && [[ -s "$tmp" ]]; then
+  local tmp="${DEST}/${tag}.srs.tmp.$$"
+  if curl --proto '=https' --tlsv1.2 -fsSL --max-time 25 "$url" -o "$tmp" && [[ -s "$tmp" ]]; then
+    # Verify sing-box binary rule-set magic header ("SRS") before replacing working file
+    local magic
+    magic=$(LC_ALL=C head -c 3 "$tmp" 2>/dev/null || true)
+    if [[ "$magic" != "SRS" ]]; then
+      rm -f "$tmp"
+      echo "FAIL: ${tag}.srs (invalid SRS header — possible captive portal / block page)" >&2
+      return 1
+    fi
     mv -f "$tmp" "${DEST}/${tag}.srs"
     echo "OK: ${tag}.srs ($(wc -c < "${DEST}/${tag}.srs" | tr -d ' ') bytes)"
   else
