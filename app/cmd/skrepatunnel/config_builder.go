@@ -190,7 +190,8 @@ func (p AppPaths) CacheDBPath() string {
 }
 func (p AppPaths) LogsDir() string     { return filepath.Join(p.DataDir, "logs") }
 func (p AppPaths) LogFilePath() string { return filepath.Join(p.DataDir, "logs", "sing-box.log") }
-func (p AppPaths) KSStatePath() string { return filepath.Join(p.DataDir, "killswitch-state.json") }
+func (p AppPaths) KSStatePath() string     { return filepath.Join(p.DataDir, "killswitch-state.json") }
+func (p AppPaths) PreferencesPath() string { return filepath.Join(p.DataDir, "app-preferences.json") }
 func (p AppPaths) BundledDir() string {
 	if p.ResourcesDir != "" {
 		return p.ResourcesDir
@@ -217,8 +218,9 @@ func DefaultRulesForOS() VpnRulesConfig {
 		defaultProc = "telegram-desktop"
 	}
 	return VpnRulesConfig{
-		Comment:    "Редактируемый список сайтов, IP и приложений, которые ВСЕГДА идут через VPN. Всё остальное идёт напрямую через провайдера.",
-		VpnDomains: []string{},
+		Comment:     "Редактируемый список правил маршрутизации SkrepaTunnel (поддерживает режимы selective и global).",
+		RoutingMode: RoutingModeSelective,
+		VpnDomains:  []string{},
 		VpnDomainSuffixes: []string{
 			"openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
 			"anthropic.com", "claude.ai", "claude.com",
@@ -244,6 +246,14 @@ func DefaultRulesForOS() VpnRulesConfig {
 		DirectDomainSuffixes: []string{},
 		DirectIpCidrs:        []string{},
 		EnabledRuleSets:      allSets,
+		GlobalBypass: GlobalBypassConfig{
+			BypassDomains:        []string{},
+			BypassDomainSuffixes: []string{},
+			BypassDomainKeywords: []string{},
+			BypassIpCidrs:        []string{},
+			BypassProcessNames:   []string{},
+			BypassRuleSets:       []string{},
+		},
 	}
 }
 
@@ -344,6 +354,38 @@ func MigrateStrayIPs(cfg *VpnRulesConfig) bool {
 
 	if normalized, normChanged := normalizeProcessNames(cfg.VpnProcessNames); normChanged {
 		cfg.VpnProcessNames = normalized
+		changed = true
+	}
+
+	// Global mode bypass migration
+	keptBypassSuffixes := make([]string, 0, len(cfg.GlobalBypass.BypassDomainSuffixes))
+	for _, entry := range cfg.GlobalBypass.BypassDomainSuffixes {
+		if cidr, ok := NormalizeIPOrCIDR(entry); ok {
+			if !containsString(cfg.GlobalBypass.BypassIpCidrs, cidr) {
+				cfg.GlobalBypass.BypassIpCidrs = append([]string{cidr}, cfg.GlobalBypass.BypassIpCidrs...)
+			}
+			changed = true
+		} else {
+			keptBypassSuffixes = append(keptBypassSuffixes, entry)
+		}
+	}
+	cfg.GlobalBypass.BypassDomainSuffixes = keptBypassSuffixes
+
+	keptBypassDomains := make([]string, 0, len(cfg.GlobalBypass.BypassDomains))
+	for _, entry := range cfg.GlobalBypass.BypassDomains {
+		if cidr, ok := NormalizeIPOrCIDR(entry); ok {
+			if !containsString(cfg.GlobalBypass.BypassIpCidrs, cidr) {
+				cfg.GlobalBypass.BypassIpCidrs = append([]string{cidr}, cfg.GlobalBypass.BypassIpCidrs...)
+			}
+			changed = true
+		} else {
+			keptBypassDomains = append(keptBypassDomains, entry)
+		}
+	}
+	cfg.GlobalBypass.BypassDomains = keptBypassDomains
+
+	if normalized, normChanged := normalizeProcessNames(cfg.GlobalBypass.BypassProcessNames); normChanged {
+		cfg.GlobalBypass.BypassProcessNames = normalized
 		changed = true
 	}
 
@@ -468,12 +510,18 @@ func BuildConfigs(paths AppPaths, directDNSIP string, singboxBin string) (profil
 	outbounds = append(outbounds, profileObs...)
 	outbounds = append(outbounds, map[string]any{"type": "direct", "tag": "direct"})
 
-	// Local .srs rule-sets
+	// Local .srs rule-sets for active routing mode
+	isGlobalMode := rules.EffectiveMode() == RoutingModeGlobal
+	activeRuleSetIDs := rules.EnabledRuleSets
+	if isGlobalMode {
+		activeRuleSetIDs = rules.GlobalBypass.BypassRuleSets
+	}
+
 	ruleSets := make([]map[string]any, 0)
 	domainSetTags := make([]string, 0)
 	allSetTags := make([]string, 0)
 
-	for _, tag := range rules.EnabledRuleSets {
+	for _, tag := range activeRuleSetIDs {
 		if !allKnownRuleSetTags[tag] {
 			continue
 		}
@@ -492,140 +540,217 @@ func BuildConfigs(paths AppPaths, directDNSIP string, singboxBin string) (profil
 		}
 	}
 
-	// Separate domains from IPs/CIDRs
-	effectiveDirectDomains := []string{}
-	effectiveDirectIpCidrs := []string{}
-	for _, entry := range rules.DirectIpCidrs {
-		if cidr, ok := NormalizeIPOrCIDR(entry); ok {
-			effectiveDirectIpCidrs = appendUnique(effectiveDirectIpCidrs, cidr)
-		}
-	}
-	for _, entry := range rules.DirectDomainSuffixes {
-		if cidr, ok := NormalizeIPOrCIDR(entry); ok {
-			effectiveDirectIpCidrs = appendUnique(effectiveDirectIpCidrs, cidr)
-		} else if dom := NormalizeDomain(entry); dom != "" {
-			effectiveDirectDomains = appendUnique(effectiveDirectDomains, dom)
-		}
-	}
-
-	effectiveVpnDomains := []string{}
-	effectiveVpnDomainSuffixes := []string{}
-	effectiveVpnIpCidrs := []string{}
-	for _, entry := range rules.VpnIpCidrs {
-		if cidr, ok := NormalizeIPOrCIDR(entry); ok {
-			effectiveVpnIpCidrs = appendUnique(effectiveVpnIpCidrs, cidr)
-		}
-	}
-	for _, entry := range rules.VpnDomains {
-		if cidr, ok := NormalizeIPOrCIDR(entry); ok {
-			effectiveVpnIpCidrs = appendUnique(effectiveVpnIpCidrs, cidr)
-		} else if dom := NormalizeDomain(entry); dom != "" {
-			effectiveVpnDomains = appendUnique(effectiveVpnDomains, dom)
-		}
-	}
-	for _, entry := range rules.VpnDomainSuffixes {
-		if cidr, ok := NormalizeIPOrCIDR(entry); ok {
-			effectiveVpnIpCidrs = appendUnique(effectiveVpnIpCidrs, cidr)
-		} else if dom := NormalizeDomain(entry); dom != "" {
-			effectiveVpnDomainSuffixes = appendUnique(effectiveVpnDomainSuffixes, dom)
-		}
-	}
-
-	effectiveProcs, _ := normalizeProcessNames(rules.VpnProcessNames)
-
-	// DNS rules
 	dnsRules := []map[string]any{}
-	if len(effectiveDirectDomains) > 0 {
-		dnsRules = append(dnsRules, map[string]any{
-			"domain_suffix": effectiveDirectDomains,
-			"server":        "dns-direct",
-		})
-	}
-	if len(effectiveVpnDomains) > 0 || len(effectiveVpnDomainSuffixes) > 0 || len(rules.VpnDomainKeywords) > 0 {
-		r := map[string]any{"server": "dns-vpn"}
-		if len(effectiveVpnDomains) > 0 {
-			r["domain"] = effectiveVpnDomains
-		}
-		if len(effectiveVpnDomainSuffixes) > 0 {
-			r["domain_suffix"] = effectiveVpnDomainSuffixes
-		}
-		if len(rules.VpnDomainKeywords) > 0 {
-			r["domain_keyword"] = rules.VpnDomainKeywords
-		}
-		dnsRules = append(dnsRules, r)
-	}
-	if len(effectiveProcs) > 0 {
-		dnsRules = append(dnsRules, map[string]any{
-			"process_name": effectiveProcs,
-			"server":       "dns-vpn",
-		})
-	}
-	if len(domainSetTags) > 0 {
-		dnsRules = append(dnsRules, map[string]any{
-			"rule_set": domainSetTags,
-			"server":   "dns-vpn",
-		})
-	}
-
-	// Route rules
 	routeRules := []map[string]any{
 		{"port": 53, "action": "hijack-dns"},
 		{"ip_is_private": true, "outbound": "direct"},
 		{"action": "sniff", "timeout": "100ms"},
 	}
+	dnsFinal := "dns-direct"
+	routeFinal := "direct"
 
-	if len(effectiveDirectDomains) > 0 {
-		routeRules = append(routeRules, map[string]any{"domain_suffix": effectiveDirectDomains, "outbound": "direct"})
-	}
-	if len(effectiveDirectIpCidrs) > 0 {
-		routeRules = append(routeRules, map[string]any{"ip_cidr": effectiveDirectIpCidrs, "outbound": "direct"})
-	}
+	if isGlobalMode {
+		// Mode 2: «Исключения без VPN» — all traffic via VPN, exceptions direct.
+		dnsFinal = "dns-vpn"
+		routeFinal = "proxy-select"
 
-	// Reject QUIC (UDP 443) only for VPN-targeted traffic so direct sites retain HTTP/3
-	if len(effectiveVpnDomains) > 0 || len(effectiveVpnDomainSuffixes) > 0 || len(rules.VpnDomainKeywords) > 0 {
-		q := map[string]any{"network": "udp", "port": 443, "action": "reject"}
-		if len(effectiveVpnDomains) > 0 {
-			q["domain"] = effectiveVpnDomains
+		effBypassDomains := []string{}
+		effBypassSuffixes := []string{}
+		effBypassIpCidrs := []string{}
+		for _, entry := range rules.GlobalBypass.BypassIpCidrs {
+			if cidr, ok := NormalizeIPOrCIDR(entry); ok {
+				effBypassIpCidrs = appendUnique(effBypassIpCidrs, cidr)
+			}
 		}
-		if len(effectiveVpnDomainSuffixes) > 0 {
-			q["domain_suffix"] = effectiveVpnDomainSuffixes
+		for _, entry := range rules.GlobalBypass.BypassDomains {
+			if cidr, ok := NormalizeIPOrCIDR(entry); ok {
+				effBypassIpCidrs = appendUnique(effBypassIpCidrs, cidr)
+			} else if dom := NormalizeDomain(entry); dom != "" {
+				effBypassDomains = appendUnique(effBypassDomains, dom)
+			}
 		}
-		if len(rules.VpnDomainKeywords) > 0 {
-			q["domain_keyword"] = rules.VpnDomainKeywords
+		for _, entry := range rules.GlobalBypass.BypassDomainSuffixes {
+			if cidr, ok := NormalizeIPOrCIDR(entry); ok {
+				effBypassIpCidrs = appendUnique(effBypassIpCidrs, cidr)
+			} else if dom := NormalizeDomain(entry); dom != "" {
+				effBypassSuffixes = appendUnique(effBypassSuffixes, dom)
+			}
 		}
-		routeRules = append(routeRules, q)
-	}
-	if len(effectiveVpnIpCidrs) > 0 {
-		routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "ip_cidr": effectiveVpnIpCidrs, "action": "reject"})
-	}
-	if len(effectiveProcs) > 0 {
-		routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "process_name": effectiveProcs, "action": "reject"})
-	}
-	if len(allSetTags) > 0 {
-		routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "rule_set": allSetTags, "action": "reject"})
-	}
+		effBypassProcs, _ := normalizeProcessNames(rules.GlobalBypass.BypassProcessNames)
+		bypassKeywords := rules.GlobalBypass.BypassDomainKeywords
 
-	if len(effectiveVpnDomains) > 0 || len(effectiveVpnDomainSuffixes) > 0 || len(rules.VpnDomainKeywords) > 0 {
-		m := map[string]any{"outbound": "proxy-select"}
-		if len(effectiveVpnDomains) > 0 {
-			m["domain"] = effectiveVpnDomains
+		if len(effBypassDomains) > 0 || len(effBypassSuffixes) > 0 || len(bypassKeywords) > 0 {
+			dr := map[string]any{"server": "dns-direct"}
+			if len(effBypassDomains) > 0 {
+				dr["domain"] = effBypassDomains
+			}
+			if len(effBypassSuffixes) > 0 {
+				dr["domain_suffix"] = effBypassSuffixes
+			}
+			if len(bypassKeywords) > 0 {
+				dr["domain_keyword"] = bypassKeywords
+			}
+			dnsRules = append(dnsRules, dr)
 		}
-		if len(effectiveVpnDomainSuffixes) > 0 {
-			m["domain_suffix"] = effectiveVpnDomainSuffixes
+		if len(effBypassProcs) > 0 {
+			dnsRules = append(dnsRules, map[string]any{"process_name": effBypassProcs, "server": "dns-direct"})
 		}
-		if len(rules.VpnDomainKeywords) > 0 {
-			m["domain_keyword"] = rules.VpnDomainKeywords
+		if len(domainSetTags) > 0 {
+			dnsRules = append(dnsRules, map[string]any{"rule_set": domainSetTags, "server": "dns-direct"})
 		}
-		routeRules = append(routeRules, m)
-	}
-	if len(effectiveVpnIpCidrs) > 0 {
-		routeRules = append(routeRules, map[string]any{"ip_cidr": effectiveVpnIpCidrs, "outbound": "proxy-select"})
-	}
-	if len(effectiveProcs) > 0 {
-		routeRules = append(routeRules, map[string]any{"process_name": effectiveProcs, "outbound": "proxy-select"})
-	}
-	if len(allSetTags) > 0 {
-		routeRules = append(routeRules, map[string]any{"rule_set": allSetTags, "outbound": "proxy-select"})
+
+		// Direct exceptions BEFORE QUIC reject so direct sites keep HTTP/3
+		if len(effBypassDomains) > 0 || len(effBypassSuffixes) > 0 || len(bypassKeywords) > 0 {
+			rr := map[string]any{"outbound": "direct"}
+			if len(effBypassDomains) > 0 {
+				rr["domain"] = effBypassDomains
+			}
+			if len(effBypassSuffixes) > 0 {
+				rr["domain_suffix"] = effBypassSuffixes
+			}
+			if len(bypassKeywords) > 0 {
+				rr["domain_keyword"] = bypassKeywords
+			}
+			routeRules = append(routeRules, rr)
+		}
+		if len(effBypassIpCidrs) > 0 {
+			routeRules = append(routeRules, map[string]any{"ip_cidr": effBypassIpCidrs, "outbound": "direct"})
+		}
+		if len(effBypassProcs) > 0 {
+			routeRules = append(routeRules, map[string]any{"process_name": effBypassProcs, "outbound": "direct"})
+		}
+		if len(allSetTags) > 0 {
+			routeRules = append(routeRules, map[string]any{"rule_set": allSetTags, "outbound": "direct"})
+		}
+		// Reject QUIC (UDP 443) for remaining VPN traffic
+		routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "action": "reject"})
+	} else {
+		// Mode 1: «Исключения через VPN» — all traffic direct, exceptions via VPN.
+		effectiveDirectDomains := []string{}
+		effectiveDirectIpCidrs := []string{}
+		for _, entry := range rules.DirectIpCidrs {
+			if cidr, ok := NormalizeIPOrCIDR(entry); ok {
+				effectiveDirectIpCidrs = appendUnique(effectiveDirectIpCidrs, cidr)
+			}
+		}
+		for _, entry := range rules.DirectDomainSuffixes {
+			if cidr, ok := NormalizeIPOrCIDR(entry); ok {
+				effectiveDirectIpCidrs = appendUnique(effectiveDirectIpCidrs, cidr)
+			} else if dom := NormalizeDomain(entry); dom != "" {
+				effectiveDirectDomains = appendUnique(effectiveDirectDomains, dom)
+			}
+		}
+
+		effectiveVpnDomains := []string{}
+		effectiveVpnDomainSuffixes := []string{}
+		effectiveVpnIpCidrs := []string{}
+		for _, entry := range rules.VpnIpCidrs {
+			if cidr, ok := NormalizeIPOrCIDR(entry); ok {
+				effectiveVpnIpCidrs = appendUnique(effectiveVpnIpCidrs, cidr)
+			}
+		}
+		for _, entry := range rules.VpnDomains {
+			if cidr, ok := NormalizeIPOrCIDR(entry); ok {
+				effectiveVpnIpCidrs = appendUnique(effectiveVpnIpCidrs, cidr)
+			} else if dom := NormalizeDomain(entry); dom != "" {
+				effectiveVpnDomains = appendUnique(effectiveVpnDomains, dom)
+			}
+		}
+		for _, entry := range rules.VpnDomainSuffixes {
+			if cidr, ok := NormalizeIPOrCIDR(entry); ok {
+				effectiveVpnIpCidrs = appendUnique(effectiveVpnIpCidrs, cidr)
+			} else if dom := NormalizeDomain(entry); dom != "" {
+				effectiveVpnDomainSuffixes = appendUnique(effectiveVpnDomainSuffixes, dom)
+			}
+		}
+
+		effectiveProcs, _ := normalizeProcessNames(rules.VpnProcessNames)
+
+		if len(effectiveDirectDomains) > 0 {
+			dnsRules = append(dnsRules, map[string]any{
+				"domain_suffix": effectiveDirectDomains,
+				"server":        "dns-direct",
+			})
+		}
+		if len(effectiveVpnDomains) > 0 || len(effectiveVpnDomainSuffixes) > 0 || len(rules.VpnDomainKeywords) > 0 {
+			r := map[string]any{"server": "dns-vpn"}
+			if len(effectiveVpnDomains) > 0 {
+				r["domain"] = effectiveVpnDomains
+			}
+			if len(effectiveVpnDomainSuffixes) > 0 {
+				r["domain_suffix"] = effectiveVpnDomainSuffixes
+			}
+			if len(rules.VpnDomainKeywords) > 0 {
+				r["domain_keyword"] = rules.VpnDomainKeywords
+			}
+			dnsRules = append(dnsRules, r)
+		}
+		if len(effectiveProcs) > 0 {
+			dnsRules = append(dnsRules, map[string]any{
+				"process_name": effectiveProcs,
+				"server":       "dns-vpn",
+			})
+		}
+		if len(domainSetTags) > 0 {
+			dnsRules = append(dnsRules, map[string]any{
+				"rule_set": domainSetTags,
+				"server":   "dns-vpn",
+			})
+		}
+
+		if len(effectiveDirectDomains) > 0 {
+			routeRules = append(routeRules, map[string]any{"domain_suffix": effectiveDirectDomains, "outbound": "direct"})
+		}
+		if len(effectiveDirectIpCidrs) > 0 {
+			routeRules = append(routeRules, map[string]any{"ip_cidr": effectiveDirectIpCidrs, "outbound": "direct"})
+		}
+
+		// Reject QUIC (UDP 443) only for VPN-targeted traffic so direct sites retain HTTP/3
+		if len(effectiveVpnDomains) > 0 || len(effectiveVpnDomainSuffixes) > 0 || len(rules.VpnDomainKeywords) > 0 {
+			q := map[string]any{"network": "udp", "port": 443, "action": "reject"}
+			if len(effectiveVpnDomains) > 0 {
+				q["domain"] = effectiveVpnDomains
+			}
+			if len(effectiveVpnDomainSuffixes) > 0 {
+				q["domain_suffix"] = effectiveVpnDomainSuffixes
+			}
+			if len(rules.VpnDomainKeywords) > 0 {
+				q["domain_keyword"] = rules.VpnDomainKeywords
+			}
+			routeRules = append(routeRules, q)
+		}
+		if len(effectiveVpnIpCidrs) > 0 {
+			routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "ip_cidr": effectiveVpnIpCidrs, "action": "reject"})
+		}
+		if len(effectiveProcs) > 0 {
+			routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "process_name": effectiveProcs, "action": "reject"})
+		}
+		if len(allSetTags) > 0 {
+			routeRules = append(routeRules, map[string]any{"network": "udp", "port": 443, "rule_set": allSetTags, "action": "reject"})
+		}
+
+		if len(effectiveVpnDomains) > 0 || len(effectiveVpnDomainSuffixes) > 0 || len(rules.VpnDomainKeywords) > 0 {
+			m := map[string]any{"outbound": "proxy-select"}
+			if len(effectiveVpnDomains) > 0 {
+				m["domain"] = effectiveVpnDomains
+			}
+			if len(effectiveVpnDomainSuffixes) > 0 {
+				m["domain_suffix"] = effectiveVpnDomainSuffixes
+			}
+			if len(rules.VpnDomainKeywords) > 0 {
+				m["domain_keyword"] = rules.VpnDomainKeywords
+			}
+			routeRules = append(routeRules, m)
+		}
+		if len(effectiveVpnIpCidrs) > 0 {
+			routeRules = append(routeRules, map[string]any{"ip_cidr": effectiveVpnIpCidrs, "outbound": "proxy-select"})
+		}
+		if len(effectiveProcs) > 0 {
+			routeRules = append(routeRules, map[string]any{"process_name": effectiveProcs, "outbound": "proxy-select"})
+		}
+		if len(allSetTags) > 0 {
+			routeRules = append(routeRules, map[string]any{"rule_set": allSetTags, "outbound": "proxy-select"})
+		}
 	}
 
 	var directDNSServer map[string]any
@@ -653,7 +778,7 @@ func BuildConfigs(paths AppPaths, directDNSIP string, singboxBin string) (profil
 				{"tag": "dns-vpn", "type": "udp", "server": "1.1.1.1", "detour": "proxy-select"},
 			},
 			"rules":    dnsRules,
-			"final":    "dns-direct",
+			"final":    dnsFinal,
 			"strategy": "ipv4_only",
 		},
 		"inbounds": []map[string]any{
@@ -663,7 +788,7 @@ func BuildConfigs(paths AppPaths, directDNSIP string, singboxBin string) (profil
 		"route": map[string]any{
 			"rule_set":                ruleSets,
 			"rules":                   routeRules,
-			"final":                   "direct",
+			"final":                   routeFinal,
 			"auto_detect_interface":   true,
 			"default_domain_resolver": "dns-direct",
 		},

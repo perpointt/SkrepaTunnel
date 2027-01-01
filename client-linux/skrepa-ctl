@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# SKREPA_HELPER_VERSION=1
+# SKREPA_HELPER_VERSION=2
 # SkrepaTunnel privileged system controller for Linux (Ubuntu/Debian)
 # Installed to: /usr/libexec/skrepatunnel/skrepa-ctl (root:root, 0755)
 # Runtime config loaded from: /etc/skrepatunnel.conf (root:root, 0644)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# SKREPA_HELPER_VERSION=4
+# SKREPA_HELPER_VERSION=5
 # SkrepaTunnel privileged system controller (zero Python / zero Homebrew dependency)
 # Installed to: /usr/local/libexec/skrepa-ctl (root:wheel, 0755)
 # Runtime config loaded from: /etc/skrepatunnel.conf (root:wheel, 0644)

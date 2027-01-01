@@ -20,7 +20,7 @@ const (
 	linuxInstalledSingbox  = "/usr/libexec/skrepatunnel/sing-box"
 	linuxInstalledBuilder  = "/usr/libexec/skrepatunnel/skrepa-builder"
 	linuxSudoersFile       = "/etc/sudoers.d/skrepatunnel"
-	linuxRequiredHelperVer = 1
+	linuxRequiredHelperVer = 2
 	linuxSystemLogFile     = "/var/log/skrepatunnel-singbox.log"
 )
 

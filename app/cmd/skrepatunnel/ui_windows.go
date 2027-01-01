@@ -148,8 +148,8 @@ func RunDesktopUI(url string, state *AppState, paths AppPaths) (onElevate func()
 			DataPath:  wvDataPath,
 			WindowOptions: webview2.WindowOptions{
 				Title:  "SkrepaTunnel",
-				Width:  1020,
-				Height: 720,
+				Width:  400,
+				Height: 740,
 				IconId: 1,
 				Center: true,
 			},
@@ -164,7 +164,7 @@ func RunDesktopUI(url string, state *AppState, paths AppPaths) (onElevate func()
 		globalWebView = w
 		defer w.Destroy()
 
-		w.SetSize(880, 620, webview2.HintMin)
+		w.SetSize(372, 640, webview2.HintMin)
 		hwnd := uintptr(w.Window())
 		mainHwnd.Store(hwnd)
 		AllowWindowMessageFromLowerIL(hwnd, wmShowMain)
@@ -329,7 +329,7 @@ func openAppBrowser(url string) {
 	}
 	for _, exe := range candidates {
 		if _, err := os.Stat(exe); err == nil {
-			cmd := exec.Command(exe, fmt.Sprintf("--app=%s", url), "--window-size=1020,720")
+			cmd := exec.Command(exe, fmt.Sprintf("--app=%s", url), "--window-size=400,740")
 			hideCmdWindow(cmd)
 			if cmd.Start() == nil {
 				return

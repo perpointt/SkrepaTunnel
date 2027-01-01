@@ -32,12 +32,18 @@ type AppState struct {
 
 	clashSecret         string
 	rules               VpnRulesConfig
+	preferences         AppPreferences
 	profilesFile        ProfilesFile
 	status              CtlStatus
 	activeOutboundTag   string
 	availableOutbounds  []string
+	vpnStartedAt        time.Time
 	downloadTotal       int64
 	uploadTotal         int64
+	downloadBps         int64
+	uploadBps           int64
+	lastTrafficAt       time.Time
+	proxyDelays         map[string]int
 	ipResult            *IpCheckResult
 	checkingIP          bool
 	runningTransport    bool
@@ -60,6 +66,7 @@ func NewAppState(paths AppPaths) *AppState {
 		clash:              NewClashClient(),
 		ctl:                NewSystemController(paths),
 		availableOutbounds: []string{},
+		proxyDelays:        map[string]int{},
 		stopPoll:           make(chan struct{}),
 	}
 	st.ReloadLocalFiles()
@@ -83,6 +90,25 @@ func (s *AppState) notifyChanged() {
 }
 
 func (s *AppState) StartPolling() {
+	go func() {
+		// Auto-connect on startup if enabled by user
+		s.mu.RLock()
+		autoConn := s.preferences.AutoConnect
+		isAdmin := s.status.IsAdmin
+		vpnRunning := s.status.VpnRunning
+		s.mu.RUnlock()
+		if autoConn && isAdmin && !vpnRunning && s.hasEnabledProfile() {
+			timer := time.NewTimer(1200 * time.Millisecond)
+			select {
+			case <-s.stopPoll:
+				timer.Stop()
+				return
+			case <-timer.C:
+				_, _ = s.ToggleVPN()
+			}
+		}
+	}()
+
 	go func() {
 		// Silent startup update check after UI settles
 		timer := time.NewTimer(6 * time.Second)
@@ -109,11 +135,15 @@ func (s *AppState) StartPolling() {
 				s.mu.RUnlock()
 				if apiUp {
 					s.RefreshClashProxies()
+					_, _ = s.GetConnections()
 				} else {
 					s.mu.Lock()
-					changed := s.activeOutboundTag != "" || len(s.availableOutbounds) > 0
+					changed := s.activeOutboundTag != "" || len(s.availableOutbounds) > 0 || s.downloadBps != 0 || s.uploadBps != 0
 					s.activeOutboundTag = ""
 					s.availableOutbounds = []string{}
+					s.downloadBps = 0
+					s.uploadBps = 0
+					s.lastTrafficAt = time.Time{}
 					s.mu.Unlock()
 					if changed {
 						s.notifyChanged()
@@ -136,6 +166,20 @@ func (s *AppState) ReloadLocalFiles() {
 	s.loadClashSecret()
 	s.loadRules()
 	s.loadProfiles()
+	s.loadPreferences()
+}
+
+func (s *AppState) loadPreferences() {
+	data, err := os.ReadFile(s.paths.PreferencesPath())
+	if err != nil {
+		return
+	}
+	var prefs AppPreferences
+	if json.Unmarshal(data, &prefs) == nil {
+		s.mu.Lock()
+		s.preferences = prefs
+		s.mu.Unlock()
+	}
 }
 
 func (s *AppState) loadClashSecret() {
@@ -191,6 +235,14 @@ func (s *AppState) RefreshStatus() CtlStatus {
 	s.mu.Lock()
 	prev := s.status
 	s.status = st
+	if st.VpnRunning && s.vpnStartedAt.IsZero() {
+		s.vpnStartedAt = time.Now()
+	} else if !st.VpnRunning {
+		s.vpnStartedAt = time.Time{}
+		s.downloadBps = 0
+		s.uploadBps = 0
+		s.lastTrafficAt = time.Time{}
+	}
 	s.mu.Unlock()
 	if prev.VpnRunning != st.VpnRunning || prev.KillSwitchEnabled != st.KillSwitchEnabled || prev.ClashApiUp != st.ClashApiUp {
 		s.notifyChanged()
@@ -231,6 +283,14 @@ func (s *AppState) Snapshot() AppSnapshot {
 		u := *s.updateInfo
 		updCopy = &u
 	}
+	delaysCopy := make(map[string]int, len(s.proxyDelays))
+	for k, v := range s.proxyDelays {
+		delaysCopy[k] = v
+	}
+	var startedUnix int64
+	if !s.vpnStartedAt.IsZero() {
+		startedUnix = s.vpnStartedAt.Unix()
+	}
 	return AppSnapshot{
 		Version:             AppVersion,
 		Platform:            runtime.GOOS,
@@ -241,9 +301,14 @@ func (s *AppState) Snapshot() AppSnapshot {
 		Status:              s.status,
 		ActiveOutboundTag:   s.activeOutboundTag,
 		AvailableOutbounds:  outbounds,
+		VpnStartedAt:        startedUnix,
 		DownloadTotal:       s.downloadTotal,
 		UploadTotal:         s.uploadTotal,
+		DownloadBps:         s.downloadBps,
+		UploadBps:           s.uploadBps,
+		ProxyDelays:         delaysCopy,
 		Rules:               s.rules,
+		Preferences:         s.preferences,
 		ProfilesFile:        s.profilesFile,
 		RuleSetCatalog:      RuleSetCatalog,
 		RuleSetCategories:   RuleSetCategories,
@@ -473,6 +538,195 @@ func (s *AppState) AddTargetToVPN(rawTarget string, applyImmediately bool) (stri
 	s.rules = cfg
 	s.mu.Unlock()
 	return "Добавлено в VPN", nil
+}
+
+// SetRoutingMode switches between "selective" («Исключения через VPN») and "global" («Исключения без VPN»),
+// persisting the choice and reloading sing-box automatically when VPN is running.
+func (s *AppState) SetRoutingMode(mode string) (string, error) {
+	if mode != RoutingModeSelective && mode != RoutingModeGlobal {
+		return "", fmt.Errorf("Неизвестный режим маршрутизации: %s", mode)
+	}
+	if !s.beginBusy("Переключаем режим и применяем правила…") {
+		return "", fmt.Errorf("Выполняется другая операция")
+	}
+	defer s.endBusy()
+
+	s.mu.RLock()
+	cfg := s.rules
+	vpnOn := s.status.VpnRunning
+	s.mu.RUnlock()
+	cfg.EnsureNonNil()
+	cfg.RoutingMode = mode
+
+	if err := writeJSONAtomic(s.paths.RulesPath(), cfg, 0o644); err != nil {
+		return "", fmt.Errorf("Ошибка записи vpn-rules.json: %w", err)
+	}
+	s.mu.Lock()
+	s.rules = cfg
+	s.mu.Unlock()
+
+	if vpnOn && s.hasEnabledProfile() {
+		if err := s.ctl.Reload(s.clash, false); err != nil {
+			s.RefreshStatus()
+			return "", fmt.Errorf("Ошибка применения режима: %w", err)
+		}
+		s.RefreshStatus()
+		s.RefreshClashProxies()
+	}
+
+	if mode == RoutingModeGlobal {
+		return "Режим: Исключения без VPN", nil
+	}
+	return "Режим: Исключения через VPN", nil
+}
+
+// RouteTarget moves a domain or IP into VPN or Direct for the currently active routing mode
+// and reloads sing-box immediately, returning the previous rules snapshot for 1-click Undo.
+func (s *AppState) RouteTarget(rawTarget, action string) (VpnRulesConfig, string, error) {
+	s.mu.RLock()
+	prev := s.rules
+	s.mu.RUnlock()
+	prev.EnsureNonNil()
+
+	// Deep copy slices so prev remains untouched for Undo
+	rawBytes, _ := json.Marshal(prev)
+	var next VpnRulesConfig
+	_ = json.Unmarshal(rawBytes, &next)
+	next.EnsureNonNil()
+
+	cidr, isIP := NormalizeIPOrCIDR(rawTarget)
+	dom := ""
+	if !isIP {
+		dom = NormalizeDomain(rawTarget)
+		if dom == "" {
+			return prev, "", fmt.Errorf("Пустой домен или IP")
+		}
+	}
+
+	mode := next.EffectiveMode()
+	label := dom
+	if isIP {
+		label = cidr
+	}
+
+	var toast string
+	if mode == RoutingModeGlobal {
+		if action == "to_direct" {
+			if isIP {
+				if !containsString(next.GlobalBypass.BypassIpCidrs, cidr) {
+					next.GlobalBypass.BypassIpCidrs = append([]string{cidr}, next.GlobalBypass.BypassIpCidrs...)
+				}
+			} else {
+				if !containsString(next.GlobalBypass.BypassDomainSuffixes, dom) {
+					next.GlobalBypass.BypassDomainSuffixes = append([]string{dom}, next.GlobalBypass.BypassDomainSuffixes...)
+				}
+			}
+			toast = label + " → в исключениях (напрямую)"
+		} else {
+			if isIP {
+				next.GlobalBypass.BypassIpCidrs = removeString(next.GlobalBypass.BypassIpCidrs, cidr)
+			} else {
+				next.GlobalBypass.BypassDomainSuffixes = removeString(next.GlobalBypass.BypassDomainSuffixes, dom)
+				next.GlobalBypass.BypassDomains = removeString(next.GlobalBypass.BypassDomains, dom)
+			}
+			toast = label + " → возвращён в VPN"
+		}
+	} else {
+		if action == "to_vpn" {
+			if isIP {
+				if !containsString(next.VpnIpCidrs, cidr) {
+					next.VpnIpCidrs = append([]string{cidr}, next.VpnIpCidrs...)
+				}
+				next.DirectIpCidrs = removeString(next.DirectIpCidrs, cidr)
+			} else {
+				if !containsString(next.VpnDomainSuffixes, dom) {
+					next.VpnDomainSuffixes = append([]string{dom}, next.VpnDomainSuffixes...)
+				}
+				next.DirectDomainSuffixes = removeString(next.DirectDomainSuffixes, dom)
+			}
+			toast = label + " → через VPN"
+		} else {
+			if isIP {
+				if !containsString(next.DirectIpCidrs, cidr) {
+					next.DirectIpCidrs = append([]string{cidr}, next.DirectIpCidrs...)
+				}
+				next.VpnIpCidrs = removeString(next.VpnIpCidrs, cidr)
+			} else {
+				if !containsString(next.DirectDomainSuffixes, dom) {
+					next.DirectDomainSuffixes = append([]string{dom}, next.DirectDomainSuffixes...)
+				}
+				next.VpnDomainSuffixes = removeString(next.VpnDomainSuffixes, dom)
+				next.VpnDomains = removeString(next.VpnDomains, dom)
+			}
+			toast = label + " → напрямую"
+		}
+	}
+
+	if _, err := s.SaveAndApplyRules(next); err != nil {
+		return prev, "", err
+	}
+	return prev, toast, nil
+}
+
+// PingProxies measures real latency for all enabled servers via Clash API.
+func (s *AppState) PingProxies() (map[string]int, error) {
+	s.mu.RLock()
+	sec := s.clashSecret
+	apiUp := s.status.ClashApiUp
+	profiles := append([]ServerProfile(nil), s.profilesFile.Profiles...)
+	s.mu.RUnlock()
+
+	if !apiUp {
+		return nil, fmt.Errorf("Включи VPN для замера задержки (или запусти «Проверка серверов» в «Ещё»)")
+	}
+
+	results := make(map[string]int)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, p := range profiles {
+		if !p.Enabled || p.ID == "" {
+			continue
+		}
+		tag := p.ID
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d, err := s.clash.TestProxyDelay(sec, tag)
+			if err == nil && d > 0 {
+				mu.Lock()
+				results[tag] = d
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	s.mu.Lock()
+	for k, v := range results {
+		s.proxyDelays[k] = v
+	}
+	s.mu.Unlock()
+	return results, nil
+}
+
+func (s *AppState) CompleteOnboarding() error {
+	s.mu.Lock()
+	cfg := s.rules
+	cfg.EnsureNonNil()
+	cfg.OnboardingCompleted = true
+	s.rules = cfg
+	s.mu.Unlock()
+	return writeJSONAtomic(s.paths.RulesPath(), cfg, 0o644)
+}
+
+func (s *AppState) SavePreferences(prefs AppPreferences) error {
+	if err := writeJSONAtomic(s.paths.PreferencesPath(), prefs, 0o644); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.preferences = prefs
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *AppState) SaveAndApplyProfiles(pf ProfilesFile, resetCache bool) (string, error) {
@@ -743,9 +997,26 @@ func (s *AppState) GetConnections() (ClashConnectionsResponse, error) {
 	if err != nil {
 		return ClashConnectionsResponse{Connections: []ClashConnection{}}, err
 	}
+	now := time.Now()
 	s.mu.Lock()
+	if !s.lastTrafficAt.IsZero() {
+		dt := now.Sub(s.lastTrafficAt).Seconds()
+		if dt >= 0.4 {
+			dDown := resp.DownloadTotal - s.downloadTotal
+			dUp := resp.UploadTotal - s.uploadTotal
+			if dDown < 0 {
+				dDown = 0
+			}
+			if dUp < 0 {
+				dUp = 0
+			}
+			s.downloadBps = int64(float64(dDown) / dt)
+			s.uploadBps = int64(float64(dUp) / dt)
+		}
+	}
 	s.downloadTotal = resp.DownloadTotal
 	s.uploadTotal = resp.UploadTotal
+	s.lastTrafficAt = now
 	s.mu.Unlock()
 	return resp, nil
 }
@@ -970,6 +1241,84 @@ func (s *AppState) HTTPHandler(token string, uiFS fs.FS, onElevate func() error,
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"message": msg, "state": s.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/rules/route-target", func(w http.ResponseWriter, r *http.Request) {
+		if !requirePost(w, r) {
+			return
+		}
+		var body struct {
+			Target string `json:"target"`
+			Action string `json:"action"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+			return
+		}
+		prev, msg, err := s.RouteTarget(body.Target, body.Action)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "state": s.Snapshot()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"message": msg, "prev_rules": prev, "state": s.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/mode/select", func(w http.ResponseWriter, r *http.Request) {
+		if !requirePost(w, r) {
+			return
+		}
+		var body struct {
+			Mode string `json:"mode"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+			return
+		}
+		msg, err := s.SetRoutingMode(body.Mode)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "state": s.Snapshot()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"message": msg, "state": s.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/proxies/ping", func(w http.ResponseWriter, r *http.Request) {
+		if !requirePost(w, r) {
+			return
+		}
+		delays, err := s.PingProxies()
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "state": s.Snapshot()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"delays": delays, "message": "Замер задержки выполнен", "state": s.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/onboarding/complete", func(w http.ResponseWriter, r *http.Request) {
+		if !requirePost(w, r) {
+			return
+		}
+		if err := s.CompleteOnboarding(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "state": s.Snapshot()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"state": s.Snapshot()})
+	})
+
+	mux.HandleFunc("/api/preferences/save", func(w http.ResponseWriter, r *http.Request) {
+		if !requirePost(w, r) {
+			return
+		}
+		var prefs AppPreferences
+		if err := json.NewDecoder(r.Body).Decode(&prefs); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+			return
+		}
+		if err := s.SavePreferences(prefs); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "state": s.Snapshot()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"message": "Настройки сохранены", "state": s.Snapshot()})
 	})
 
 	mux.HandleFunc("/api/rules/normalize", func(w http.ResponseWriter, r *http.Request) {

@@ -17,20 +17,69 @@ type CtlStatus struct {
 	WintunFound       bool   `json:"wintun_found"`
 }
 
-// VpnRulesConfig mirrors vpn-rules.json used by macOS SkrepaTunnel.
+const (
+	RoutingModeSelective = "selective" // «Исключения через VPN»: всё напрямую, исключения → VPN
+	RoutingModeGlobal    = "global"    // «Исключения без VPN»: всё через VPN, исключения → напрямую
+)
+
+// GlobalBypassConfig holds the independent exception set for the "global" routing mode.
+type GlobalBypassConfig struct {
+	BypassDomains        []string `json:"bypass_domains"`
+	BypassDomainSuffixes []string `json:"bypass_domain_suffixes"`
+	BypassDomainKeywords []string `json:"bypass_domain_keywords"`
+	BypassIpCidrs        []string `json:"bypass_ip_cidrs"`
+	BypassProcessNames   []string `json:"bypass_process_names"`
+	BypassRuleSets       []string `json:"bypass_rule_sets"`
+}
+
+func (g *GlobalBypassConfig) EnsureNonNil() {
+	if g.BypassDomains == nil {
+		g.BypassDomains = []string{}
+	}
+	if g.BypassDomainSuffixes == nil {
+		g.BypassDomainSuffixes = []string{}
+	}
+	if g.BypassDomainKeywords == nil {
+		g.BypassDomainKeywords = []string{}
+	}
+	if g.BypassIpCidrs == nil {
+		g.BypassIpCidrs = []string{}
+	}
+	if g.BypassProcessNames == nil {
+		g.BypassProcessNames = []string{}
+	}
+	if g.BypassRuleSets == nil {
+		g.BypassRuleSets = []string{}
+	}
+}
+
+// VpnRulesConfig mirrors vpn-rules.json used by SkrepaTunnel.
 type VpnRulesConfig struct {
-	Comment              string   `json:"_comment,omitempty"`
-	VpnDomains           []string `json:"vpn_domains"`
-	VpnDomainSuffixes    []string `json:"vpn_domain_suffixes"`
-	VpnDomainKeywords    []string `json:"vpn_domain_keywords"`
-	VpnIpCidrs           []string `json:"vpn_ip_cidrs"`
-	VpnProcessNames      []string `json:"vpn_process_names"`
-	DirectDomainSuffixes []string `json:"direct_domain_suffixes"`
-	DirectIpCidrs        []string `json:"direct_ip_cidrs"`
-	EnabledRuleSets      []string `json:"enabled_rule_sets"`
+	Comment              string             `json:"_comment,omitempty"`
+	RoutingMode          string             `json:"routing_mode,omitempty"`
+	OnboardingCompleted  bool               `json:"onboarding_completed,omitempty"`
+	VpnDomains           []string           `json:"vpn_domains"`
+	VpnDomainSuffixes    []string           `json:"vpn_domain_suffixes"`
+	VpnDomainKeywords    []string           `json:"vpn_domain_keywords"`
+	VpnIpCidrs           []string           `json:"vpn_ip_cidrs"`
+	VpnProcessNames      []string           `json:"vpn_process_names"`
+	DirectDomainSuffixes []string           `json:"direct_domain_suffixes"`
+	DirectIpCidrs        []string           `json:"direct_ip_cidrs"`
+	EnabledRuleSets      []string           `json:"enabled_rule_sets"`
+	GlobalBypass         GlobalBypassConfig `json:"global_bypass"`
+}
+
+func (r VpnRulesConfig) EffectiveMode() string {
+	if r.RoutingMode == RoutingModeGlobal {
+		return RoutingModeGlobal
+	}
+	return RoutingModeSelective
 }
 
 func (r *VpnRulesConfig) EnsureNonNil() {
+	if r.RoutingMode != RoutingModeGlobal {
+		r.RoutingMode = RoutingModeSelective
+	}
 	if r.VpnDomains == nil {
 		r.VpnDomains = []string{}
 	}
@@ -55,6 +104,12 @@ func (r *VpnRulesConfig) EnsureNonNil() {
 	if r.EnabledRuleSets == nil {
 		r.EnabledRuleSets = []string{}
 	}
+	r.GlobalBypass.EnsureNonNil()
+}
+
+// AppPreferences stores lightweight desktop app preferences.
+type AppPreferences struct {
+	AutoConnect bool `json:"auto_connect"`
 }
 
 // RuleSetMeta describes one of the 21 bundled .srs rule-set databases.
@@ -220,9 +275,14 @@ type AppSnapshot struct {
 	Status              CtlStatus       `json:"status"`
 	ActiveOutboundTag   string          `json:"active_outbound_tag"`
 	AvailableOutbounds  []string        `json:"available_outbounds"`
+	VpnStartedAt        int64           `json:"vpn_started_at"`
 	DownloadTotal       int64           `json:"download_total"`
 	UploadTotal         int64           `json:"upload_total"`
+	DownloadBps         int64           `json:"download_bps"`
+	UploadBps           int64           `json:"upload_bps"`
+	ProxyDelays         map[string]int  `json:"proxy_delays"`
 	Rules               VpnRulesConfig  `json:"rules"`
+	Preferences         AppPreferences  `json:"preferences"`
 	ProfilesFile        ProfilesFile    `json:"profiles_file"`
 	RuleSetCatalog      []RuleSetMeta   `json:"rule_set_catalog"`
 	RuleSetCategories   []string        `json:"rule_set_categories"`

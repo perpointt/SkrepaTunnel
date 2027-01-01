@@ -243,8 +243,8 @@ void skrepa_linux_run(const char *url, const char *icon_path) {
 
     g_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(g_window), "SkrepaTunnel");
-    gtk_window_set_default_size(GTK_WINDOW(g_window), 1040, 720);
-    gtk_widget_set_size_request(g_window, 880, 620);
+    gtk_window_set_default_size(GTK_WINDOW(g_window), 400, 740);
+    gtk_widget_set_size_request(g_window, 372, 640);
     gtk_window_set_position(GTK_WINDOW(g_window), GTK_WIN_POS_CENTER);
     if (icon_path && icon_path[0] != '\0') {
         gtk_window_set_icon_from_file(GTK_WINDOW(g_window), icon_path, NULL);

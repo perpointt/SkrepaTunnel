@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"time"
 )
@@ -112,4 +113,37 @@ func (c *ClashClient) GetConnections(secret string) (ClashConnectionsResponse, e
 		return decoded.Connections[i].Start > decoded.Connections[j].Start
 	})
 	return decoded, nil
+}
+
+// TestProxyDelay probes real round-trip latency in milliseconds through Clash API.
+func (c *ClashClient) TestProxyDelay(secret, tag string) (int, error) {
+	endpoint := fmt.Sprintf(
+		"%s/proxies/%s/delay?timeout=4000&url=%s",
+		clashBaseURL,
+		url.PathEscape(tag),
+		url.QueryEscape("https://www.gstatic.com/generate_204"),
+	)
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, err
+	}
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("clash delay HTTP %d", resp.StatusCode)
+	}
+	var res struct {
+		Delay int `json:"delay"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return 0, err
+	}
+	return res.Delay, nil
 }

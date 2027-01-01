@@ -532,3 +532,101 @@ func TestHTTPHandlerHardeningAndSRSValidation(t *testing.T) {
 		t.Fatalf("unexpected downloaded .srs content: %q", string(gotBytes))
 	}
 }
+
+func TestDualRoutingModesAndAPI(t *testing.T) {
+	tmp := t.TempDir()
+	paths := AppPaths{ExeDir: tmp, DataDir: tmp}
+	if err := BootstrapDataDirectory(paths); err != nil {
+		t.Fatalf("bootstrap failed: %v", err)
+	}
+
+	pf := ProfilesFile{
+		DefaultProfileID: "hy2-main",
+		Profiles: []ServerProfile{
+			{
+				ID: "hy2-main", Name: "HY2", Protocol: "hysteria2", Enabled: true,
+				Server: "1.2.3.4", ServerPort: 443, SNI: "app.example.com", Password: "pass",
+			},
+		},
+	}
+	if err := writeJSONAtomic(paths.ProfilesPath(), pf, 0o600); err != nil {
+		t.Fatalf("write profiles: %v", err)
+	}
+
+	// Switch to global mode ("Исключения без VPN") with independent bypass exceptions
+	rules := DefaultRulesForOS()
+	rules.RoutingMode = RoutingModeGlobal
+	rules.GlobalBypass.BypassDomainSuffixes = []string{"example.org", "10.20.30.40"}
+	rules.GlobalBypass.BypassProcessNames = []string{"LocalTool"}
+	MigrateStrayIPs(&rules)
+	if !containsString(rules.GlobalBypass.BypassIpCidrs, "10.20.30.40/32") {
+		t.Fatalf("expected stray IP migrated into global_bypass.bypass_ip_cidrs: %+v", rules.GlobalBypass)
+	}
+	if err := writeJSONAtomic(paths.RulesPath(), rules, 0o644); err != nil {
+		t.Fatalf("write rules: %v", err)
+	}
+
+	singboxBin := "/opt/homebrew/bin/sing-box"
+	if _, err := os.Stat(singboxBin); err != nil {
+		singboxBin = ""
+	}
+	if _, _, err := BuildConfigs(paths, "192.168.1.1", singboxBin); err != nil {
+		t.Fatalf("BuildConfigs in global mode failed: %v", err)
+	}
+
+	rawCfg, err := os.ReadFile(paths.ClientCfgPath())
+	if err != nil {
+		t.Fatalf("read client-config.json: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(rawCfg, &parsed); err != nil {
+		t.Fatalf("unmarshal client-config.json: %v", err)
+	}
+	routeObj := parsed["route"].(map[string]any)
+	dnsObj := parsed["dns"].(map[string]any)
+	if routeObj["final"] != "proxy-select" {
+		t.Fatalf("global mode route.final = %v, want proxy-select", routeObj["final"])
+	}
+	if dnsObj["final"] != "dns-vpn" {
+		t.Fatalf("global mode dns.final = %v, want dns-vpn", dnsObj["final"])
+	}
+
+	// Verify HTTP API: /api/mode/select, /api/preferences/save, /api/onboarding/complete
+	state := NewAppState(paths)
+	uiSubFS, err := fs.Sub(embeddedUI, "ui")
+	if err != nil {
+		t.Fatalf("fs.Sub ui: %v", err)
+	}
+	const tok = "dualmodetoken"
+	handler := state.HTTPHandler(tok, uiSubFS, nil, nil)
+
+	postJSON := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("X-Skrepa-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := postJSON("/api/mode/select", `{"mode":"selective"}`); rec.Code != http.StatusOK {
+		t.Fatalf("/api/mode/select selective status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if state.Snapshot().Rules.EffectiveMode() != RoutingModeSelective {
+		t.Fatalf("expected selective mode after switch")
+	}
+
+	if rec := postJSON("/api/preferences/save", `{"auto_connect":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("/api/preferences/save status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if !state.Snapshot().Preferences.AutoConnect {
+		t.Fatalf("expected auto_connect=true")
+	}
+
+	if rec := postJSON("/api/onboarding/complete", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("/api/onboarding/complete status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if !state.Snapshot().Rules.OnboardingCompleted {
+		t.Fatalf("expected onboarding_completed=true")
+	}
+}

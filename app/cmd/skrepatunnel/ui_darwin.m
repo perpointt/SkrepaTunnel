@@ -104,32 +104,47 @@ static SkrepaAppDelegate *gDelegate = nil;
     [self setupMainMenu];
     [self setupTray];
 
-    NSRect frame = NSMakeRect(0, 0, 1040, 720);
+    NSRect frame = NSMakeRect(0, 0, 400, 740);
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                              NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+                              NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
+                              NSWindowStyleMaskFullSizeContentView;
     self.window = [[NSWindow alloc] initWithContentRect:frame
                                               styleMask:style
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
     self.window.title = @"SkrepaTunnel";
-    self.window.minSize = NSMakeSize(880, 620);
+    self.window.titlebarAppearsTransparent = YES;
+    self.window.titleVisibility = NSWindowTitleHidden;
+    self.window.movableByWindowBackground = YES;
+    self.window.minSize = NSMakeSize(372, 640);
+    self.window.maxSize = NSMakeSize(520, 1200);
     self.window.delegate = self;
     self.window.releasedWhenClosed = NO;
+    self.window.opaque = NO;
+    self.window.backgroundColor = [NSColor clearColor];
+
+    // Native macOS vibrancy backdrop behind transparent WKWebView
+    NSVisualEffectView *effectView = [[NSVisualEffectView alloc] initWithFrame:self.window.contentView.bounds];
+    effectView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    effectView.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    effectView.state = NSVisualEffectStateFollowsWindowActiveState;
     if (@available(macOS 10.14, *)) {
-        self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        effectView.material = NSVisualEffectMaterialUnderWindowBackground;
+    } else {
+        effectView.material = NSVisualEffectMaterialSidebar;
     }
-    self.window.backgroundColor = [NSColor colorWithRed:0.06 green:0.09 blue:0.16 alpha:1.0];
+    [self.window.contentView addSubview:effectView];
 
     WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
     if (getenv("SKREPA_DEBUG") != NULL) {
         [cfg.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
     }
-    self.webView = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:cfg];
+    self.webView = [[WKWebView alloc] initWithFrame:effectView.bounds configuration:cfg];
     self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.webView.navigationDelegate = self;
     self.webView.UIDelegate = self;
     [self.webView setValue:@NO forKey:@"drawsBackground"];
-    [self.window.contentView addSubview:self.webView];
+    [effectView addSubview:self.webView];
 
     NSURL *url = [NSURL URLWithString:self.initialURL];
     if (url) {
