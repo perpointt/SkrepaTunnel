@@ -1,98 +1,122 @@
 # SkrepaTunnel
 
-Персональный каскадный VPN (**macOS / Windows → Entry VPS (Европа) → Static ISP Exit IPv4 / Exit VPS**, 100% вне юрисдикции РФ) с нативными приложениями для macOS и Windows, раздельной маршрутизацией по списку и системным Kill Switch.
+Персональный каскадный VPN (**Windows / macOS / Ubuntu → Entry VPS (Европа) → Static ISP Exit IPv4 / Exit VPS**, 100% вне юрисдикции РФ) с единым кроссплатформенным приложением, раздельной маршрутизацией по списку, системным Kill Switch и автообновлением через GitHub Releases.
 
-Все готовые сборки публикуются прямо в папке [`releases/`](./releases/) репозитория (без GitHub Releases).
+Все готовые установщики публикуются в [**GitHub Releases**](https://github.com/perpointt/SkrepaTunnel/releases/latest) (с проверкой контрольных сумм `SHA256SUMS.txt`).
 
-## Установка на Windows (x64)
+---
 
-Никакого Go, Python или дополнительных драйверов не требуется — всё (`sing-box.exe`, `wintun.dll`, встроенный WebView2 UI и 21 база `.srs`) вшито в стандартный установщик:
+## Установка
 
-1. Скачай **`SkrepaTunnel-vX.X.X-windows-amd64-setup.exe`** из папки [`releases/`](./releases/).
-2. Запусти установщик — выбери папку установки (по умолчанию `C:\Program Files\SkrepaTunnel`) и нужные ярлыки (папка в меню «Пуск» и ярлык на рабочем столе опциональны).
-3. Запусти **SkrepaTunnel** → нажми **«Настроить систему»** (подтверди окно UAC Windows — права администратора нужны для виртуального адаптера Wintun и Windows Firewall Kill Switch).
-4. Перейди во вкладку **«Серверы»** → нажми **«Импорт по ссылке»** (`hy2://`, `vless://`, `anytls://`) или добавь сервер вручную → нажми **«Включить VPN»**!
+### Windows (x64)
 
-Удаляется стандартно через «Приложения и возможности» Windows (при удалении VPN и Kill Switch автоматически выключаются).  
-Закрытие окна сворачивает приложение в системный трей (рядом с часами), VPN продолжает работать. Полный выход — через правый клик по иконке в трее → **«Выйти»**.  
-Данные и профили хранятся локально в `%APPDATA%\SkrepaTunnel\`.
+Всё (`sing-box.exe`, `wintun.dll`, WebView2 UI и 21 база `.srs`) вшито в стандартный мастер установки:
 
-## Установка на macOS (Apple Silicon)
+1. Скачай **`SkrepaTunnel-vX.Y.Z-windows-amd64-setup.exe`** из [GitHub Releases](https://github.com/perpointt/SkrepaTunnel/releases/latest).
+2. Запусти установщик — выбери папку установки (`C:\Program Files\SkrepaTunnel`) и нужные ярлыки.
+3. Запусти **SkrepaTunnel** → нажми **«Настроить систему»** (подтверди UAC — права администратора нужны для Wintun и Windows Firewall Kill Switch).
+4. Перейди во вкладку **«Серверы»** → **«Импорт по ссылке»** (`hy2://`, `vless://`, `anytls://`) → нажми **«Включить VPN»**.
 
-Никакого Homebrew, Python или Xcode не требуется — всё (`sing-box`, скрипты и 21 база `.srs`) вшито внутрь приложения:
+Удаляется через «Приложения и возможности» Windows (VPN и Kill Switch выключаются автоматически). Данные хранятся в `%APPDATA%\SkrepaTunnel\`.
 
-1. Скачай **`SkrepaTunnel-vX.X.X-macos-arm64.dmg`** из папки [`releases/`](./releases/).
+### macOS (Apple Silicon и Intel)
+
+Никакого Homebrew, Python или Xcode не требуется — всё (`sing-box`, хелпер и 21 база `.srs`) внутри приложения:
+
+1. Скачай **`SkrepaTunnel-vX.Y.Z-macos-arm64.dmg`** (для Apple Silicon M1–M4) или **`macos-amd64.dmg`** (для Intel) из [GitHub Releases](https://github.com/perpointt/SkrepaTunnel/releases/latest).
 2. Открой `.dmg` и перетащи **`SkrepaTunnel.app`** в папку **`Applications`**.
-3. Так как сборка не подписана платным Apple Developer ID, при первом запуске macOS может показать предупреждение Gatekeeper. Чтобы разрешить запуск, выполни один раз в Терминале:
+3. Так как сборка не подписана платным Apple Developer ID, при первом запуске разреши запуск одной командой в Терминале:
    ```bash
    xattr -cr /Applications/SkrepaTunnel.app
    ```
-   *(или открой «Системные настройки → Конфиденциальность и безопасность → Всё равно открыть»).*
-4. Запусти **SkrepaTunnel** из `Applications` → нажми кнопку **«Настроить систему»** (введи пароль Mac один раз в системном окне).
-5. Перейди во вкладку **«Серверы»** → нажми **«Импорт по ссылке»** (`hy2://`, `vless://`, `anytls://`) или добавь сервер вручную → нажми **«Включить VPN»**!
+   *(или «Системные настройки → Конфиденциальность и безопасность → Всё равно открыть»).*
+4. Запусти **SkrepaTunnel** → нажми **«Настроить систему»** (введи пароль Mac один раз).
+5. Добавь сервер во вкладке **«Серверы»** и включи VPN.
 
-Данные и профили каждого пользователя хранятся локально в `~/Library/Application Support/SkrepaTunnel/`.
+Данные хранятся в `~/Library/Application Support/SkrepaTunnel/`.
+
+### Ubuntu / Debian Linux (x64)
+
+Рекомендуемый способ — стандартный `.deb`-пакет (добавляет иконку в меню приложений, системный сервис `systemd` и `nftables` Kill Switch):
+
+1. Скачай **`SkrepaTunnel-vX.Y.Z-linux-amd64.deb`** из [GitHub Releases](https://github.com/perpointt/SkrepaTunnel/releases/latest).
+2. Установи двойным кликом в Центре приложений или командой:
+   ```bash
+   sudo apt install ./SkrepaTunnel-vX.Y.Z-linux-amd64.deb
+   ```
+3. Открой **SkrepaTunnel** из меню приложений (или командой `skrepatunnel`). Если система ещё не привязана к пользователю, нажми **«Настроить систему»** (введи пароль один раз).
+4. Добавь сервер во вкладке **«Серверы»** и включи VPN.
+
+*(Для других дистрибутивов в релизе также есть портативный архив `SkrepaTunnel-vX.Y.Z-linux-amd64.tar.gz`.)*  
+Удаление: `sudo apt remove skrepatunnel` (Kill Switch и VPN автоматически отключаются перед удалением). Данные хранятся в `~/.config/skrepatunnel/`.
+
+---
 
 ## Возможности
-- **Чистый статический ISP IPv4 или свой Exit VPS (VLESS + REALITY):** зарубежные сервисы видят стабильный европейский IP (домашний ISP без капч или собственный выделенный Exit VPS).
-- **Мульти-тенантный Entry VPS (изоляция по `auth_user`):** один Entry VPS (Литва) может обслуживать сразу несколько пользователей/выходов — каждый тенант со своими паролями/UUID маршрутизируется строго в свой Exit (`owner → Static ISP`, `friend → Exit VPS`, …), без доступа к чужому выходу и с отдельными файлами ссылок `secrets/clients/<id>-links.txt`.
-- **3 анти-DPI транспорта на Entry VPS:** `Hysteria 2` (UDP + прыжки портов `20000:40000` + Salamander), `AnyTLS` (TCP 443), `VLESS + HTTPUpgrade` через Cloudflare CDN.
-- **Whitelist-маршрутизация:** через VPN идут только нужные сайты, IP-адреса, приложения и 21 локальная база `.srs` (AI, GitHub, YouTube, Telegram, соцсети, Re:filter), всё остальное идёт напрямую.
-- **Нативные клиенты для macOS и Windows:**
-  - macOS: `SkrepaTunnel.app` (SwiftUI + Menu Bar + системный **PF Kill Switch**).
-  - Windows: `SkrepaTunnel.exe` (Go + WebView2 + системный трей + **Windows Firewall Kill Switch** + `wintun.dll`).
-  - В обеих версиях: живой инспектор соединений с добавлением доменов/IP в 1 клик, редактор правил и серверов, импорт URI, проверка внешнего IP и диагностика серверов.
+
+- **Единое приложение для Windows, macOS и Ubuntu:** общая Go-логика + единый WebView UI + нативная иконка в трее / Menu Bar.
+- **Автообновление через GitHub Releases:** приложение проверяет новые релизы, сверяет `SHA256SUMS.txt` и запускает установку обновления прямо из интерфейса (**Справка → Обновления**).
+- **Системный Kill Switch на каждой ОС:**
+  - Windows — `Windows Firewall` + Wintun;
+  - macOS — `PF` (`pfctl`) + `LaunchDaemon`;
+  - Ubuntu / Linux — атомарная таблица `nftables` (`inet skrepatunnel_ks`, не трогает UFW/Docker) + `systemd`.
+- **Чистый статический ISP IPv4 или свой Exit VPS (VLESS + REALITY)** и мульти-тенантный Entry VPS.
+- **3 анти-DPI транспорта:** `Hysteria 2` (UDP + прыжки портов `20000:40000` + Salamander), `AnyTLS` (TCP 443), `VLESS + HTTPUpgrade` через CDN.
+- **Whitelist-маршрутизация:** через VPN идут только нужные сайты, IP-адреса, приложения и 21 локальная база `.srs`, всё остальное идёт напрямую.
+
+---
+
+## Выпуск новых версий (GitHub Actions)
+
+Пайплайны настроены в [`.github/workflows/`](./.github/workflows/):
+
+- **[`ci.yml`](./.github/workflows/ci.yml)** — автоматически запускается на `push` и `pull_request` в `main`: прогоняет `go test`, проверяет сборку под Linux, Windows и macOS, валидирует shell-скрипты и JSON-конфиги.
+- **[`release.yml`](./.github/workflows/release.yml)** — запускается вручную в GitHub (**Actions → Release → Run workflow** на ветке `main`):
+  1. Вычисляет следующую версию (`patch` / `minor` / `major` от последнего тега `vX.Y.Z`, либо `custom`).
+  2. Прогоняет тесты и скачивает свежую 21 базу `.srs`.
+  3. Параллельно собирает установщики:
+     - **Windows x64** (`-windows-amd64-setup.exe`, NSIS) на `ubuntu-22.04`;
+     - **Linux x64** (`-linux-amd64.deb` + `.tar.gz`) на `ubuntu-22.04`;
+     - **macOS Apple Silicon + Intel** (`-macos-arm64.{dmg,zip}`, `-macos-amd64.{dmg,zip}`) на `macos-14`.
+  4. Только если **все** сборки прошли успешно, формирует единый `SHA256SUMS.txt` и создаёт **Draft GitHub Release** (проверяешь установщики и жмёшь **Publish release**).
+
+Локальная сборка (при необходимости):
+```bash
+# Обновить 21 базу .srs
+./client-mac/update-rulesets.sh
+
+# Windows Setup (.exe) — работает на Ubuntu и macOS
+./app/scripts/build-windows.sh 1.1.0
+
+# macOS (.dmg + .zip) — на macOS
+./app/scripts/build-macos.sh 1.1.0 arm64
+
+# Ubuntu/Debian (.deb + .tar.gz) — на Ubuntu
+./app/scripts/build-linux.sh 1.1.0 amd64
+```
+
+---
 
 ## Структура репозитория
 
-- [`releases/`](./releases/) — готовые сборки для macOS и Windows + `SHA256SUMS.txt` (коммитятся и пушатся прямо в репозиторий).
-- [`app-macos/`](./app-macos/) — исходники `SkrepaTunnel.app` (SwiftUI), [`build-app.sh`](./app-macos/build-app.sh) и [`build-release.sh`](./app-macos/build-release.sh).
-- [`app-windows/`](./app-windows/) — исходники `SkrepaTunnel.exe` (Go + WebView2 + Win32 Tray), [`build-app.sh`](./app-windows/build-app.sh) и [`build-release.sh`](./app-windows/build-release.sh) (кросс-компиляция с Mac без Windows).
-- [`DEPLOY_PROMPT.md`](./DEPLOY_PROMPT.md) — пошаговое руководство по покупке серверов/прокси/домена и готовые промпты для развёртывания каскада с нуля и добавления новых Exit VPS / пользователей.
-- [`server-entry/`](./server-entry/) — скрипты аудита Exit-прокси, базовой настройки и мульти-тенантного деплоя Entry VPS (`deploy-singbox.sh`, `sync.sh`, `manage-tenants.py`, `test-tenants.sh`).
-- [`server-exit/`](./server-exit/) — развёртывание Exit VPS на `sing-box` (`VLESS + REALITY`) одной командой с Mac (`provision.sh`, `setup-exit-reality.sh`).
-- [`client-mac/`](./client-mac/) — правила [`vpn-rules.json`](./client-mac/vpn-rules.json), системный контроллер `skrepa-ctl`, установщик и приёмочные тесты.
-- [`examples/`](./examples/) — шаблоны конфигов без секретов (`tenants.example.json`, `server-secrets.example.json`, `profiles.example.json`, `infra.example.env`).
+- [`app/`](./app/) — единое кроссплатформенное приложение (Go + встроенный WebView UI + нативные слои Windows/macOS/Linux + сборочные скрипты в [`app/scripts/`](./app/scripts/)).
+- [`client-mac/`](./client-mac/) — привилегированный системный хелпер macOS (`skrepa-ctl`, `install-system.sh`), базовые правила `vpn-rules.json` и скрипт обновления `.srs`.
+- [`client-linux/`](./client-linux/) — привилегированный системный хелпер Linux (`skrepa-ctl` на `nftables` + `systemd`, `install-system.sh`, `uninstall-system.sh`).
+- [`.github/workflows/`](./.github/workflows/) — CI и Release пайплайны GitHub Actions.
+- [`server-entry/`](./server-entry/) и [`server-exit/`](./server-exit/) — развёртывание и мульти-тенантное управление Entry/Exit VPS.
+- [`DEPLOY_PROMPT.md`](./DEPLOY_PROMPT.md) — руководство и промпты по развёртыванию каскада и добавлению пользователей.
+- [`examples/`](./examples/) — шаблоны конфигов без секретов.
 
-## Добавление нового Exit VPS / пользователя (2 команды с Mac)
+---
 
-```bash
-# 1. Развернуть VLESS + REALITY на новом Exit VPS и записать в secrets/tenants.json
-./server-exit/provision.sh friend root@<EXIT_VPS_IP> --name "Friend VPS"
+## Аварийный сброс сети
 
-# 2. Атомарно обновить Entry VPS, выгрузить secrets/clients/friend-links.txt и проверить изоляцию
-./server-entry/sync.sh --test
-```
-
-Подробные инструкции (включая подключение второго Static ISP SOCKS5-прокси, `--skip-hardening` для серверов с другими сервисами, `--lock-to-entry` и готовые промпты для ИИ-агента) — в [`DEPLOY_PROMPT.md`](./DEPLOY_PROMPT.md).
-
-## Сборка релизов в папку `releases/` (с Mac)
-
-```bash
-# Обновить 21 базу .srs (опционально)
-./client-mac/update-rulesets.sh
-
-# Собрать macOS релиз -> releases/SkrepaTunnel-v1.0.0-macos-arm64.{dmg,zip}
-./app-macos/build-release.sh 1.0.0
-
-# Собрать Windows релиз -> releases/SkrepaTunnel-v1.0.0-windows-amd64-setup.exe
-./app-windows/build-release.sh 1.0.0
-
-# Закоммитить и запушить папку releases/
-git add releases/ && git commit -m "release: v1.0.0" && git push
-```
-
-## Полезные команды (аварийный сброс сети)
-
-- **Windows:** запусти `emergency-reset.bat` от имени администратора (лежит рядом с `SkrepaTunnel.exe`) или выполни в терминале администратора:
-  ```bat
-  SkrepaTunnel.exe --emergency-off
-  ```
+- **Windows:** запусти `emergency-reset.bat` от имени администратора или `SkrepaTunnel.exe --emergency-off`.
 - **macOS:**
   ```bash
   sudo /usr/local/libexec/skrepa-ctl emergency-off
   ```
-- Полное удаление системного помощника на macOS:
+- **Ubuntu / Linux:**
   ```bash
-  sudo /Applications/SkrepaTunnel.app/Contents/Resources/scripts/uninstall-system.sh
+  sudo /usr/libexec/skrepatunnel/skrepa-ctl emergency-off
   ```

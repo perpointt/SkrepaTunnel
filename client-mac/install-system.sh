@@ -46,9 +46,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 INSTALLED_APP="/Applications/SkrepaTunnel.app"
 
 if [[ -z "$APP_BUNDLE" ]]; then
-  if [[ -d "$REPO_ROOT/app-macos/build/SkrepaTunnel.app" ]]; then
+  if [[ -d "$REPO_ROOT/app/build/macos-arm64/SkrepaTunnel.app" ]]; then
     rm -rf "$INSTALLED_APP"
-    cp -R "$REPO_ROOT/app-macos/build/SkrepaTunnel.app" "$INSTALLED_APP"
+    cp -R "$REPO_ROOT/app/build/macos-arm64/SkrepaTunnel.app" "$INSTALLED_APP"
     chown -R "${APP_USER}:staff" "$INSTALLED_APP"
     xattr -dr com.apple.quarantine "$INSTALLED_APP" 2>/dev/null || true
     APP_BUNDLE="$INSTALLED_APP"

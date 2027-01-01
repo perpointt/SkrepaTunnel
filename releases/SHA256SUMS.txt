@@ -1,3 +1,0 @@
-fc5f6fe91dac0f8df5c25383f27d65aaaf26e58a18d908c3546858476829d832  SkrepaTunnel-v1.0.0-macos-arm64.dmg
-8760c9b48d823bd0b53cb730b34046651f175c9be2a421640b75fa086f7a0f01  SkrepaTunnel-v1.0.0-macos-arm64.zip
-05c7e7b1450da8bebb34af94884f1cbaf8268f515a932c5929a05209f06c0515  SkrepaTunnel-v1.0.0-windows-amd64-setup.exe

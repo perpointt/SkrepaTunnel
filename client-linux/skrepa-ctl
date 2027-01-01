@@ -1,0 +1,383 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# SKREPA_HELPER_VERSION=1
+# SkrepaTunnel privileged system controller for Linux (Ubuntu/Debian)
+# Installed to: /usr/libexec/skrepatunnel/skrepa-ctl (root:root, 0755)
+# Runtime config loaded from: /etc/skrepatunnel.conf (root:root, 0644)
+
+CONF_FILE="/etc/skrepatunnel.conf"
+DATA_DIR=""
+APP_USER=""
+
+if [[ -f "$CONF_FILE" ]]; then
+  # shellcheck disable=SC1090
+  source "$CONF_FILE"
+fi
+
+if [[ -z "$APP_USER" ]]; then
+  APP_USER="${SUDO_USER:-$(whoami)}"
+fi
+if [[ -z "$DATA_DIR" ]]; then
+  USER_HOME=$(getent passwd "$APP_USER" 2>/dev/null | cut -d: -f6 || echo "$HOME")
+  DATA_DIR="${SKREPA_DATA_DIR:-${USER_HOME}/.config/skrepatunnel}"
+fi
+
+SKREPA_GROUP="_skrepa"
+LIBEXEC_DIR="/usr/libexec/skrepatunnel"
+SINGBOX="${LIBEXEC_DIR}/sing-box"
+BUILDER="${LIBEXEC_DIR}/skrepa-builder"
+
+RUNTIME_DIR="/var/lib/skrepatunnel"
+CLIENT_CFG="${RUNTIME_DIR}/client-config.json"
+TEST_CFG="${RUNTIME_DIR}/client-socks-test.json"
+CACHE_DB="${RUNTIME_DIR}/sing-box-cache.db"
+
+SERVICE_NAME="skrepatunnel-singbox.service"
+NFT_TABLE="skrepatunnel_ks"
+TUN_IF="skrepa0"
+
+VPN_MARKER="${RUNTIME_DIR}/vpn-enabled"
+KS_MARKER="${RUNTIME_DIR}/ks-enabled"
+LOG_FILE="/var/log/skrepatunnel-singbox.log"
+
+export PATH="/usr/libexec/skrepatunnel:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+require_root() {
+  if [[ "$(id -u)" -ne 0 ]]; then
+    echo "ERROR: skrepa-ctl $1 requires root (use sudo ${LIBEXEC_DIR}/skrepa-ctl $1)" >&2
+    exit 1
+  fi
+}
+
+ensure_runtime_dir() {
+  mkdir -p "$RUNTIME_DIR"
+  chown root:root "$RUNTIME_DIR"
+  chmod 700 "$RUNTIME_DIR"
+}
+
+json_escape() {
+  local s="${1:-}"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+
+detect_physical_net() {
+  local ifname="" dns=""
+  ifname=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev" && $(i+1)!="skrepa0" && $(i+1)!="lo") {print $(i+1); exit}}' || true)
+  if [[ -z "$ifname" ]]; then
+    ifname=$(ip -o link show up 2>/dev/null | awk -F': ' '{print $2}' | grep -vE '^(lo|skrepa0|docker|br-|veth|virbr)' | head -n 1 || true)
+  fi
+  [[ -z "$ifname" ]] && ifname="eth0"
+
+  if command -v resolvectl >/dev/null 2>&1; then
+    dns=$(resolvectl dns "$ifname" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i!="172.19.0.2" && $i!="127.0.0.53" && $i!="127.0.0.1") {print $i; exit}}' || true)
+  fi
+  if [[ -z "$dns" && -r /etc/resolv.conf ]]; then
+    dns=$(awk '/^nameserver[[:space:]]+/{if($2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $2!="172.19.0.2" && $2!="127.0.0.53" && $2!="127.0.0.1") {print $2; exit}}' /etc/resolv.conf || true)
+  fi
+
+  printf "%s|Linux (%s)|%s\n" "$ifname" "$ifname" "$dns"
+}
+
+get_singbox_pid() {
+  pgrep -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null | head -n 1 || true
+}
+
+is_clash_api_up() {
+  local code
+  code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 1 "http://127.0.0.1:9090/version" 2>/dev/null || echo "000")
+  [[ "$code" == "200" || "$code" == "401" ]]
+}
+
+wait_for_singbox() {
+  local i
+  for i in $(seq 1 28); do
+    if [[ -n "$(get_singbox_pid)" ]] && is_clash_api_up; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
+configure_tun_dns() {
+  if command -v resolvectl >/dev/null 2>&1 && systemctl is-active --quiet systemd-resolved 2>/dev/null; then
+    local i
+    for i in $(seq 1 12); do
+      if ip link show "$TUN_IF" >/dev/null 2>&1; then
+        resolvectl dns "$TUN_IF" 172.19.0.2 2>/dev/null || true
+        resolvectl domain "$TUN_IF" '~.' 2>/dev/null || true
+        resolvectl flush-caches 2>/dev/null || true
+        return 0
+      fi
+      sleep 0.2
+    done
+  fi
+}
+
+flush_dns() {
+  if command -v resolvectl >/dev/null 2>&1; then
+    resolvectl flush-caches 2>/dev/null || true
+  fi
+}
+
+run_builder() {
+  local direct_dns="${1:-}"
+  ensure_runtime_dir
+  if [[ ! -x "$BUILDER" ]]; then
+    echo "ERROR: root-owned SkrepaTunnel builder not found at $BUILDER. Re-run system setup." >&2
+    return 1
+  fi
+  local args=(
+    --build-config
+    --data-dir "$DATA_DIR"
+    --singbox "$SINGBOX"
+    --out-client "$CLIENT_CFG"
+    --out-test "$TEST_CFG"
+    --cache-db "$CACHE_DB"
+  )
+  if [[ -n "$direct_dns" ]]; then
+    args+=(--direct-dns "$direct_dns")
+  fi
+  "$BUILDER" "${args[@]}"
+  chown root:root "$CLIENT_CFG" "$TEST_CFG" 2>/dev/null || true
+  chmod 600 "$CLIENT_CFG" "$TEST_CFG" 2>/dev/null || true
+}
+
+rotate_log_if_big() {
+  if [[ -f "$LOG_FILE" ]]; then
+    local sz
+    sz=$(stat -c%s "$LOG_FILE" 2>/dev/null || echo 0)
+    if [[ "$sz" -gt 5242880 ]]; then
+      tail -n 500 "$LOG_FILE" > "${LOG_FILE}.tmp" 2>/dev/null || true
+      mv -f "${LOG_FILE}.tmp" "$LOG_FILE" 2>/dev/null || true
+    fi
+  fi
+  touch "$LOG_FILE"
+  chmod 644 "$LOG_FILE"
+}
+
+is_nft_loaded() {
+  if command -v nft >/dev/null 2>&1; then
+    nft list table inet "$NFT_TABLE" >/dev/null 2>&1
+    return $?
+  fi
+  return 1
+}
+
+cmd_status() {
+  local pid vpn_running ks_enabled fw_loaded clash_up netinfo ifname service dns
+  pid=$(get_singbox_pid)
+  if [[ -n "$pid" ]]; then
+    vpn_running="true"
+  else
+    vpn_running="false"
+    pid="0"
+  fi
+
+  fw_loaded="false"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    if is_nft_loaded; then
+      fw_loaded="true"
+    fi
+    ks_enabled="$fw_loaded"
+    if [[ -f "$KS_MARKER" && "$fw_loaded" == "false" ]]; then
+      rm -f "$KS_MARKER"
+    fi
+  else
+    if [[ -f "$KS_MARKER" ]]; then
+      ks_enabled="true"
+      fw_loaded="true"
+    else
+      ks_enabled="false"
+    fi
+  fi
+
+  if is_clash_api_up; then
+    clash_up="true"
+  else
+    clash_up="false"
+  fi
+
+  netinfo=$(detect_physical_net)
+  IFS='|' read -r ifname service dns <<< "$netinfo"
+
+  printf '{"vpn_running": %s, "pid": %s, "killswitch_enabled": %s, "firewall_loaded": %s, "clash_api_up": %s, "active_interface": "%s", "network_service": "%s", "direct_dns": "%s"}\n' \
+    "$vpn_running" "$pid" "$ks_enabled" "$fw_loaded" "$clash_up" \
+    "$(json_escape "$ifname")" "$(json_escape "$service")" "$(json_escape "$dns")"
+}
+
+cmd_start() {
+  require_root "start"
+  local netinfo ifname service dns
+  netinfo=$(detect_physical_net)
+  IFS='|' read -r ifname service dns <<< "$netinfo"
+
+  run_builder "$dns"
+  rotate_log_if_big
+
+  systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+  pkill -TERM -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null || true
+  sleep 0.2
+
+  touch "$VPN_MARKER"
+  chmod 644 "$VPN_MARKER"
+
+  systemctl start "$SERVICE_NAME"
+
+  if wait_for_singbox; then
+    configure_tun_dns
+    echo "OK: SkrepaTunnel started (PID $(get_singbox_pid))"
+    return 0
+  else
+    echo "ERROR: sing-box did not come up in time" >&2
+    rm -f "$VPN_MARKER"
+    systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+    flush_dns
+    tail -n 30 "$LOG_FILE" >&2 || true
+    return 1
+  fi
+}
+
+cmd_stop() {
+  require_root "stop"
+  rm -f "$VPN_MARKER"
+  systemctl stop "$SERVICE_NAME" 2>/dev/null || true
+  pkill -TERM -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null || true
+  sleep 0.3
+  pkill -KILL -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null || true
+  ip link delete "$TUN_IF" 2>/dev/null || true
+  flush_dns
+  echo "OK: SkrepaTunnel stopped (Kill Switch untouched)"
+}
+
+cmd_reload() {
+  require_root "reload"
+  local reset_cache="false"
+  if [[ "${1:-}" == "--reset-cache" ]]; then
+    reset_cache="true"
+  fi
+
+  local netinfo ifname service dns
+  netinfo=$(detect_physical_net)
+  IFS='|' read -r ifname service dns <<< "$netinfo"
+
+  run_builder "$dns"
+  if [[ "$reset_cache" == "true" ]]; then
+    rm -f "$CACHE_DB"
+  fi
+
+  if [[ -n "$(get_singbox_pid)" || -f "$VPN_MARKER" ]]; then
+    rotate_log_if_big
+    touch "$VPN_MARKER"
+    systemctl restart "$SERVICE_NAME"
+    if wait_for_singbox; then
+      configure_tun_dns
+      echo "OK: SkrepaTunnel reloaded (PID $(get_singbox_pid))"
+    else
+      echo "ERROR: sing-box failed after reload" >&2
+      tail -n 30 "$LOG_FILE" >&2 || true
+      return 1
+    fi
+  else
+    echo "OK: Config rebuilt and validated (VPN currently stopped)"
+  fi
+}
+
+cmd_killswitch_on() {
+  require_root "killswitch-on"
+  if ! command -v nft >/dev/null 2>&1; then
+    echo "ERROR: nftables (nft) не установлен. Установи: sudo apt install nftables" >&2
+    return 1
+  fi
+  local gid
+  gid=$(getent group "$SKREPA_GROUP" | cut -d: -f3 || true)
+  if [[ -z "$gid" ]]; then
+    echo "ERROR: системная группа ${SKREPA_GROUP} не найдена. Переустанови системный компонент." >&2
+    return 1
+  fi
+
+  nft delete table inet "$NFT_TABLE" 2>/dev/null || true
+  nft -f - <<EOF
+table inet ${NFT_TABLE} {
+  chain output {
+    type filter hook output priority 0; policy drop;
+    oifname "lo" accept
+    oifname "${TUN_IF}" accept
+    meta skgid ${gid} accept
+    udp sport 68 udp dport 67 accept
+    ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 } tcp dport != 53 udp dport != 53 accept
+    ip protocol icmp ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept
+    ip6 daddr { fe80::/10, fc00::/7, ff00::/8 } tcp dport != 53 udp dport != 53 accept
+    ip6 nexthdr icmpv6 ip6 daddr { fe80::/10, fc00::/7 } accept
+  }
+}
+EOF
+
+  ensure_runtime_dir
+  touch "$KS_MARKER"
+  chmod 644 "$KS_MARKER"
+  echo "OK: nftables Kill Switch ENABLED"
+}
+
+cmd_killswitch_off() {
+  require_root "killswitch-off"
+  if command -v nft >/dev/null 2>&1; then
+    nft delete table inet "$NFT_TABLE" 2>/dev/null || true
+  fi
+  rm -f "$KS_MARKER"
+  echo "OK: nftables Kill Switch DISABLED"
+}
+
+cmd_emergency_off() {
+  require_root "emergency-off"
+  set +e
+  rm -f "$VPN_MARKER" "$KS_MARKER"
+  systemctl stop "$SERVICE_NAME" 2>/dev/null
+  pkill -TERM -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null
+  sleep 0.25
+  pkill -KILL -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null
+  ip link delete "$TUN_IF" 2>/dev/null
+  if command -v nft >/dev/null 2>&1; then
+    nft delete table inet "$NFT_TABLE" 2>/dev/null
+  fi
+  flush_dns
+  set -e
+  echo "OK: Emergency reset complete — VPN stopped, Kill Switch cleared, DNS flushed."
+}
+
+cmd_logs() {
+  local lines="${1:-120}"
+  if [[ ! "$lines" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: invalid line count" >&2
+    return 1
+  fi
+  if (( lines > 2000 )); then
+    lines=2000
+  fi
+  if [[ -f "$LOG_FILE" ]]; then
+    tail -n "$lines" "$LOG_FILE"
+  else
+    echo "(лог пуст)"
+  fi
+}
+
+subcmd="${1:-status}"
+shift || true
+
+case "$subcmd" in
+  status)         cmd_status ;;
+  start)          cmd_start ;;
+  stop)           cmd_stop ;;
+  reload)         cmd_reload "$@" ;;
+  killswitch-on)  cmd_killswitch_on ;;
+  killswitch-off) cmd_killswitch_off ;;
+  emergency-off)  cmd_emergency_off ;;
+  logs)           cmd_logs "$@" ;;
+  *)
+    echo "Usage: skrepa-ctl {status|start|stop|reload [--reset-cache]|killswitch-on|killswitch-off|emergency-off|logs [N]}" >&2
+    exit 1
+    ;;
+esac
