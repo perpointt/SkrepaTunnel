@@ -9,7 +9,14 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"strings"
 )
+
+// Lock main goroutine to the OS main thread (m=0) before any scheduling occurs.
+// Required by macOS AppKit/Cocoa, GTK3 on Linux, and Win32 GUI on Windows.
+func init() {
+	runtime.LockOSThread()
+}
 
 //go:embed ui/*
 var embeddedUI embed.FS
@@ -25,6 +32,17 @@ func main() {
 	cacheDBFlag := flag.String("cache-db", "", "Override sing-box-cache.db path for --build-config")
 	emergencyOffFlag := flag.Bool("emergency-off", false, "Stop VPN, disable Kill Switch, flush DNS and exit")
 	elevatedRelaunchFlag := flag.Bool("elevated-relaunch", false, "Internal flag used after elevation")
+
+	// Strip macOS LaunchServices legacy -psn_* arguments before flag.Parse().
+	filteredArgs := make([]string, 0, len(os.Args))
+	filteredArgs = append(filteredArgs, os.Args[0])
+	for _, a := range os.Args[1:] {
+		if strings.HasPrefix(a, "-psn_") {
+			continue
+		}
+		filteredArgs = append(filteredArgs, a)
+	}
+	os.Args = filteredArgs
 	flag.Parse()
 
 	if *versionFlag {
