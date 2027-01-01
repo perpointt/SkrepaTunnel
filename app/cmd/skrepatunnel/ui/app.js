@@ -51,48 +51,40 @@
   const INFO_TIPS = {
     mode: {
       title: "Режим работы",
-      lead: "Определяет маршрут по умолчанию:",
+      lead: "Как распределять трафик:",
       items: [
-        { label: "Исключения через VPN", text: "весь трафик напрямую, исключения — через VPN" },
-        { label: "Исключения без VPN", text: "весь трафик через VPN, исключения — напрямую" },
+        { label: "Исключения через VPN", text: "всё идёт напрямую, а исключения — через VPN" },
+        { label: "Исключения без VPN", text: "всё идёт через VPN, а исключения — напрямую" },
       ],
-      note: "У каждого режима хранится свой отдельный набор исключений.",
+      note: "У каждого режима свой список исключений.",
     },
     cleanIp: {
-      title: "Чистый IP",
-      items: [
-        { label: "Домашний IP", text: "сайты видят обычный провайдерский адрес, а не дата-центр" },
-        { label: "Меньше проверок", text: "реже появляются капчи и ограничения доступа" },
-      ],
+      title: "Внешний IP",
+      text: "Твой текущий адрес в интернете. «Чистый IP» значит, что сайты видят его как обычный домашний, а не серверный — меньше капч и блокировок.",
     },
     killSwitch: {
       title: "Kill Switch",
-      items: [
-        { label: "Блокировка при обрыве", text: "системный файрвол закрывает выход в сеть, если VPN выключен" },
-        { label: "Без утечек", text: "реальный IP-адрес не раскрывается" },
-      ],
-      note: "Чтобы выйти в интернет без VPN, сначала отключите Kill Switch.",
-    },
-    forceDirect: {
-      title: "Всегда напрямую",
-      items: [
-        { label: "Высший приоритет", text: "работает поверх всех включённых готовых списков" },
-        { label: "Прямой маршрут", text: "указанные сайты и IP всегда идут напрямую" },
-      ],
+      text: "Если VPN отключится или оборвётся, интернет сразу заблокируется — реальный IP не засветится.",
+      note: "Чтобы пользоваться сетью без VPN, выключи Kill Switch.",
     },
     lists: {
       title: "Готовые списки",
-      items: [
-        { label: "Локальные базы", text: "21 база доменов и IP хранится прямо на устройстве" },
-        { label: "Быстрое управление", text: "включаются тумблером и обновляются в 1 клик" },
-      ],
+      text: "21 готовая база сайтов и IP, хранятся локально на компьютере. Можно включать нужные и обновлять одной кнопкой.",
     },
     autoconnect: {
       title: "Автоподключение",
+      text: "Сразу подключает VPN при открытии приложения. Использует последний сервер и режим.",
+    },
+    protocols: {
+      title: "Поддерживаемые протоколы",
+      lead: "Какие ссылки и серверы работают:",
       items: [
-        { label: "Автостарт туннеля", text: "включает VPN сразу при запуске приложения" },
-        { label: "Последний профиль", text: "использует выбранный сервер и режим работы" },
+        { label: "Hysteria 2", text: "hy2:// и hysteria2://" },
+        { label: "AnyTLS", text: "anytls://" },
+        { label: "VLESS + REALITY", text: "vless:// (security=reality)" },
+        { label: "VLESS + HTTPUpgrade / WS", text: "vless:// через CDN" },
       ],
+      note: "WireGuard, Trojan, Shadowsocks и ссылки на подписки пока не поддерживаются.",
     },
   };
 
@@ -135,16 +127,29 @@
   let toastTimer = null;
   let activeUndoFn = null;
 
-  /* ==================== THEME SYNC ==================== */
+  /* ==================== THEME SYNC (SMOOTH CROSSFADE) ==================== */
   const mqLight = window.matchMedia("(prefers-color-scheme: light)");
-  function applyTheme() {
+  let themeAnimTimer = null;
+  function applyTheme(animate = false) {
     const resolved = themePref === "auto" ? (mqLight.matches ? "light" : "dark") : themePref;
-    document.documentElement.setAttribute("data-theme", resolved);
+    const cur = document.documentElement.getAttribute("data-theme");
+    if (animate && cur && cur !== resolved) {
+      document.documentElement.classList.add("theme-animating");
+      // Force style flush so transitions animate from the previous theme values
+      void document.documentElement.offsetHeight;
+      document.documentElement.setAttribute("data-theme", resolved);
+      clearTimeout(themeAnimTimer);
+      themeAnimTimer = setTimeout(() => {
+        document.documentElement.classList.remove("theme-animating");
+      }, 420);
+    } else {
+      document.documentElement.setAttribute("data-theme", resolved);
+    }
   }
   mqLight.addEventListener?.("change", () => {
-    if (themePref === "auto") applyTheme();
+    if (themePref === "auto") applyTheme(true);
   });
-  applyTheme();
+  applyTheme(false);
 
   function themeLabel(pref) {
     if (pref === "dark") return "Тёмная";
@@ -266,7 +271,7 @@
     }
     const found = list.find((p) => p.id === activeTag) || list.find((p) => p.enabled) || list[0];
     if (!found) {
-      return { id: "", name: "Добавить сервер", badge: "—", endpoint: "" };
+      return { id: "", name: "Добавить сервер", badge: "", endpoint: "" };
     }
     const proto = PROTOCOLS[found.protocol] || PROTOCOLS.hysteria2;
     const ep = found.server_ports ? `${found.server}:[${found.server_ports}]` : `${found.server}:${found.server_port || 443}`;
@@ -382,8 +387,9 @@
       </div>`).join("");
     pop.innerHTML = `
       <div class="info-pop-title">${esc(data.title)}</div>
+      ${data.text ? `<div class="info-pop-text">${esc(data.text)}</div>` : ""}
       ${data.lead ? `<div class="info-pop-lead">${esc(data.lead)}</div>` : ""}
-      <div class="info-pop-list">${itemsHtml}</div>
+      ${itemsHtml ? `<div class="info-pop-list">${itemsHtml}</div>` : ""}
       ${data.note ? `<div class="info-pop-note">${esc(data.note)}</div>` : ""}`;
     const wRect = shell.getBoundingClientRect(), bRect = btn.getBoundingClientRect();
     const popW = Math.min(280, wRect.width - 24);
@@ -538,7 +544,7 @@
         <button type="button" id="btnServerDropdown" class="server-pill-btn" title="Выбрать сервер">
           <span class="srv-dot" style="background:${isOn ? "var(--w-green)" : "var(--w-subtle)"};"></span>
           <span class="srv-name">${esc(srv.name)}</span>
-          <span class="srv-proto">${esc(srv.badge)}</span>
+          ${srv.badge ? `<span class="srv-proto">${esc(srv.badge)}</span>` : ""}
           <span style="opacity:0.55;display:inline-flex;">${ICONS.chevUpDown}</span>
         </button>
 
@@ -564,6 +570,19 @@
         </div>
 
         <div class="home-stack">
+          <!-- ELEVATED KILL SWITCH PROTECTION CONTROL (PAIRED WITH VPN) -->
+          <div class="ks-shield-card ${ksLock ? "locked" : ks ? "armed" : ""}">
+            <div class="ks-left">
+              <div class="ks-badge ${ksLock ? "locked" : ks ? "armed" : ""}">${ICONS.lock}</div>
+              <div style="min-width:0;flex:1;">
+                <div class="ks-title-row"><span>Kill Switch</span>${infoIcon("killSwitch")}</div>
+                <div class="ks-sub ${ksLock ? "amber" : ks ? "armed" : ""}">${ksLock ? "Сеть заблокирована без VPN" : ks ? `Активен · ${esc(state.firewall_name || "Firewall")}` : `Выключен · ${esc(state.firewall_name || "Firewall")}`}</div>
+              </div>
+            </div>
+            <button type="button" class="mac-switch ${ks ? "on" : ""} ${ksLock ? "amber" : ""}" id="btnToggleKs" ${busy || !st.is_admin ? "disabled" : ""} aria-label="Kill Switch"></button>
+          </div>
+
+          <!-- UNIFIED EXTERNAL IP & NETWORK TELEMETRY CARD -->
           <div class="glass-card ip-card">
             <div class="ip-card-top">
               <div class="ip-label-row">
@@ -579,22 +598,10 @@
               <div class="ip-addr mono truncate">${ip ? esc(ip.ip) : "—"}</div>
               <div class="ip-geo">${esc(ipGeo)}</div>
             </button>
-          </div>
-
-          <div class="glass-card ks-card ${ksLock ? "amber" : ""}">
-            <div class="ks-left">
-              <div class="ks-badge ${ksLock ? "amber" : ks ? "active" : ""}">${ICONS.lock}</div>
-              <div style="min-width:0;flex:1;">
-                <div class="ks-title-row"><span>Kill Switch</span>${infoIcon("killSwitch")}</div>
-                <div class="ks-sub ${ksLock ? "amber" : ""}">${ksLock ? "Блокирует сеть без VPN" : `Защита от утечки IP (${esc(state.firewall_name || "Firewall")})`}</div>
-              </div>
+            <div class="ip-card-meta">
+              <span class="net-iface truncate"><span class="net-dot ${isOn ? "online" : ""}"></span><span class="truncate">${esc(st.active_interface || state.platform_name || "Сеть")}</span></span>
+              <span class="mono" style="flex-shrink:0;">DNS ${esc(st.direct_dns || "авто")}</span>
             </div>
-            <button type="button" class="mac-switch ${ks ? "on" : ""} ${ksLock ? "amber" : ""}" id="btnToggleKs" ${busy || !st.is_admin ? "disabled" : ""} aria-label="Kill Switch"></button>
-          </div>
-
-          <div class="dns-strip">
-            <span class="truncate">${esc(st.active_interface || state.platform_name || "Сеть")} · DNS <span class="mono">${esc(st.direct_dns || "авто")}</span></span>
-            <button type="button" id="btnQuickReset" class="dns-reset-btn" ${busy || !st.is_admin ? "disabled" : ""}>Сброс сети</button>
           </div>
         </div>
       </div>`;
@@ -646,12 +653,12 @@
           <div class="list-group">
             <div id="setRowTheme" class="list-row clickable" role="button" tabindex="0">
               <div class="row-left"><span class="row-title">Тема оформления</span></div>
-              <span class="row-right picker"><span>${esc(themeLabel(themePref))}</span>${ICONS.chevUpDown}</span>
+              <span class="row-right picker"><span id="setThemeVal">${esc(themeLabel(themePref))}</span>${ICONS.chevUpDown}</span>
             </div>
 
             <div id="setRowOrbSize" class="list-row clickable" role="button" tabindex="0">
               <div class="row-left"><span class="row-title">Размер кнопки</span></div>
-              <span class="row-right picker"><span>${esc(orbSizeLabel(orbSizePref))}</span>${ICONS.chevUpDown}</span>
+              <span class="row-right picker"><span id="setOrbSizeVal">${esc(orbSizeLabel(orbSizePref))}</span>${ICONS.chevUpDown}</span>
             </div>
 
             <div class="list-row">
@@ -697,7 +704,7 @@
           </div>
         </div>
 
-        <button type="button" id="btnSettingsReset" class="danger-btn" ${busy || !state.status.is_admin ? "disabled" : ""}>Восстановить сеть (аварийный сброс)</button>
+        <button type="button" id="btnSettingsReset" class="danger-btn" ${busy || !state.status.is_admin ? "disabled" : ""}>Аварийный сброс</button>
       </div>`;
   }
 
@@ -1077,8 +1084,8 @@
         a: "• В Настройки → Правила и исключения → Списки доступно 21 локальная база доменов и IP.\n• Они включаются тумблером и обновляются кнопкой «Обновить».",
       },
       {
-        q: "Пропал интернет — как восстановить сеть?",
-        a: "• Нажми «Сброс сети» внизу главного экрана (или «Восстановить сеть» внизу Настроек).\n• Это выключит VPN, полностью снимет правила Kill Switch и очистит кэш DNS.\n\n" + emergencyCli,
+        q: "Пропал интернет — что делать?",
+        a: "• Открой Настройки и нажми «Аварийный сброс» в самом низу.\n• Это выключит VPN, полностью снимет правила Kill Switch и очистит кэш DNS.\n\n" + emergencyCli,
       },
     ];
 
@@ -1141,8 +1148,9 @@
       onSelect: () => {
         themePref = o.id;
         localStorage.setItem("skrepa_theme", themePref);
-        applyTheme();
-        renderInPlace();
+        const lbl = currentPageEl?.querySelector("#setThemeVal");
+        if (lbl) lbl.textContent = o.label;
+        applyTheme(true);
       },
     })), "right");
   }
@@ -1159,7 +1167,8 @@
       onSelect: () => {
         orbSizePref = o.id;
         localStorage.setItem("skrepa_orb_size", orbSizePref);
-        renderInPlace();
+        const lbl = currentPageEl?.querySelector("#setOrbSizeVal");
+        if (lbl) lbl.textContent = o.label;
         showToast(`Размер кнопки: ${o.label}`);
       },
     })), "right");
@@ -1256,9 +1265,9 @@
     if (nextScreen === "traffic") pollConnections();
   }
 
-  function renderInPlace() {
+  function renderInPlace(opts = {}) {
     if (!state) return;
-    closeDropdown();
+    if (!opts.keepMenu) closeDropdown();
     hideInfoPopover();
     updateShellChrome();
     renderOnboarding();
@@ -1272,7 +1281,7 @@
     currentPageEl = next;
     const sc = currentPageEl.querySelector(".page-scroll");
     if (sc && prevScroll > 0) sc.scrollTop = prevScroll;
-    if (activeSheet) renderSheet();
+    if (activeSheet && !opts.skipSheet) renderSheet();
   }
 
   /* ==================== ACTIONS ==================== */
@@ -1327,10 +1336,11 @@
   }
 
   async function saveRulesDraft() {
-    if (!rulesDraft) return;
+    if (!rulesDraft || localBusy) return;
+    const btn = document.getElementById("btnApplyRules");
+    if (btn) { btn.disabled = true; btn.textContent = "Применяем…"; }
     localBusy = true;
     localBusyText = "Применяем правила…";
-    renderInPlace();
     try {
       const res = await api("/api/rules/save", "POST", rulesDraft);
       rulesDirty = false;
@@ -1341,6 +1351,7 @@
     } finally {
       localBusy = false;
       localBusyText = "";
+      if (btn) { btn.disabled = false; btn.textContent = "Применить"; }
       renderInPlace();
     }
   }
@@ -1411,16 +1422,18 @@
         }
       });
 
-      root.querySelector("#btnRefreshIp")?.addEventListener("click", async () => {
+      root.querySelector("#btnRefreshIp")?.addEventListener("click", async (e) => {
         if (state.checking_ip) return;
+        const btn = e.currentTarget;
         state.checking_ip = true;
-        renderInPlace();
+        btn.classList.add("spinning");
+        btn.disabled = true;
         try {
           const res = await api("/api/ip/check", "POST");
           if (res.message) showToast(res.message, "warn");
           else showToast("Внешний IP обновлён");
-        } catch (e) {
-          showToast(e.message, "err");
+        } catch (err) {
+          showToast(err.message, "err");
         } finally {
           renderInPlace();
         }
@@ -1457,8 +1470,6 @@
           renderInPlace();
         }
       });
-
-      root.querySelector("#btnQuickReset")?.addEventListener("click", () => { activeSheet = "reset"; renderSheet(); });
     }
 
     if (screen === "settings") {
@@ -1520,9 +1531,11 @@
     }
 
     if (screen === "traffic") {
-      root.querySelector("#btnPauseConn")?.addEventListener("click", () => {
+      root.querySelector("#btnPauseConn")?.addEventListener("click", (e) => {
         connPaused = !connPaused;
-        renderInPlace();
+        const btn = e.currentTarget;
+        btn.innerHTML = connPaused ? ICONS.play : ICONS.pause;
+        btn.title = connPaused ? "Продолжить" : "Пауза";
         showToast(connPaused ? "Обновление на паузе" : "Обновление возобновлено");
       });
       root.querySelectorAll("[data-cf]").forEach((btn) => {
@@ -1578,7 +1591,10 @@
           const id = btn.dataset.srvToggle;
           const next = structuredClone(state.profiles_file);
           const item = next.profiles.find((p) => p.id === id);
-          if (item) item.enabled = !item.enabled;
+          if (!item) return;
+          item.enabled = !item.enabled;
+          btn.classList.toggle("on", item.enabled);
+          await new Promise((r) => setTimeout(r, 180));
           await saveProfiles(next, false);
         });
       });
@@ -1886,10 +1902,13 @@
     } else if (activeSheet === "import") {
       html += `
         <div class="sheet-head">
-          <div class="sheet-title">Импорт по ссылке</div>
+          <div style="display:flex;align-items:center;gap:7px;">
+            <div class="sheet-title">Импорт по ссылке</div>
+            ${infoIcon("protocols")}
+          </div>
           <button type="button" id="btnCloseSheet" class="sheet-close">${ICONS.close}</button>
         </div>
-        <div style="font-size:12px;color:var(--w-muted);margin-bottom:10px;">Поддерживаются <span class="mono">hy2://</span>, <span class="mono">vless://</span> и <span class="mono">anytls://</span>.</div>
+        <div style="font-size:12px;color:var(--w-muted);margin-bottom:10px;">Вставь ссылку подключения от своего сервера.</div>
         <textarea id="uriTextarea" class="glass-textarea mono" rows="4" placeholder="hy2://password@example.com:443/?sni=example.com#MyServer"></textarea>
         <div class="error-text hidden" id="uriErr" style="margin-top:6px;"></div>
         <div style="display:flex;gap:8px;margin-top:12px;">
@@ -1958,10 +1977,10 @@
           ${extra}
           <div class="field"><label>Заметка</label><input type="text" id="fNotes" class="glass-input" value="${esc(p.notes)}" placeholder="Необязательно" /></div>
           <div class="error-text hidden" id="fErr"></div>
-          <div style="display:flex;gap:8px;margin-top:4px;">
-            <button type="button" id="btnCloseSheet2" class="primary-btn secondary" style="flex:0 0 36%;">Отмена</button>
-            <button type="button" id="btnSaveServer" class="primary-btn" style="flex:1;">Сохранить</button>
-          </div>
+        </div>
+        <div class="sheet-footer">
+          <button type="button" id="btnCloseSheet2" class="primary-btn secondary" style="flex:0 0 36%;">Отмена</button>
+          <button type="button" id="btnSaveServer" class="primary-btn" style="flex:1;">Сохранить</button>
         </div>`;
     } else if (activeSheet === "diag") {
       html += `
@@ -1992,13 +2011,13 @@
       html += `
         <div style="text-align:center;padding:4px 0 2px;">
           <div style="width:46px;height:46px;border-radius:50%;margin:0 auto 10px;background:var(--w-red-soft);color:var(--w-red);display:flex;align-items:center;justify-content:center;font-size:20px;">🛟</div>
-          <div class="sheet-title" style="margin-bottom:6px;">Восстановить сеть?</div>
-          <div style="font-size:12.5px;color:var(--w-muted);margin-bottom:16px;line-height:1.45;">
-            Выключит VPN, снимет правила Kill Switch (${esc(state.firewall_name || "Firewall")}) и очистит кэш DNS.
+          <div class="sheet-title" style="margin-bottom:6px;">Выполнить аварийный сброс?</div>
+          <div style="font-size:12.5px;color:var(--w-muted);margin-bottom:16px;line-height:1.5;">
+            Выключит VPN, снимет правила Kill Switch (${esc(state.firewall_name || "Firewall")}) и очистит кэш DNS.<br/>Серверы, правила и списки сохранятся.
           </div>
           <div style="display:flex;gap:8px;">
             <button type="button" id="btnCloseSheet" class="primary-btn secondary" style="flex:1;">Отмена</button>
-            <button type="button" id="btnConfirmReset" class="primary-btn danger" style="flex:1;">Сбросить сеть</button>
+            <button type="button" id="btnConfirmReset" class="primary-btn danger" style="flex:1;">Сбросить</button>
           </div>
         </div>`;
     }
@@ -2143,11 +2162,11 @@
     panel.querySelector("#btnConfirmReset")?.addEventListener("click", async () => {
       closeSheet();
       localBusy = true;
-      localBusyText = "Восстанавливаем сеть…";
+      localBusyText = "Выполняем аварийный сброс…";
       renderInPlace();
       try {
         const res = await api("/api/emergency-reset", "POST");
-        showToast(res.message || "Сеть восстановлена");
+        showToast(res.message || "Аварийный сброс выполнен");
       } catch (err) {
         showToast(err.message, "err");
       } finally {
@@ -2226,8 +2245,11 @@
       body = `
         <div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:12px;">
           <div style="text-align:center;">
-            <div style="font-size:19px;font-weight:700;margin-bottom:5px;">Добавь первый сервер</div>
-            <div style="font-size:12.5px;color:var(--w-muted);">Вставь ссылку <span class="mono">hy2://</span>, <span class="mono">vless://</span> или <span class="mono">anytls://</span>.</div>
+            <div style="display:inline-flex;align-items:center;justify-content:center;gap:7px;margin-bottom:5px;">
+              <span style="font-size:19px;font-weight:700;">Добавь первый сервер</span>
+              ${infoIcon("protocols")}
+            </div>
+            <div style="font-size:12.5px;color:var(--w-muted);">Вставь ссылку подключения — или пропусти и добавь сервер позже.</div>
           </div>
           ${hasSrv ? `<div class="glass-card" style="padding:12px 14px;color:var(--w-green);font-weight:600;font-size:12.5px;text-align:center;">✓ Сервер уже настроен и готов к работе</div>` : `
             <textarea id="obUri" class="glass-textarea mono" rows="4" placeholder="hy2://password@example.com:443/?sni=example.com#MyServer"></textarea>
@@ -2240,13 +2262,22 @@
         </div>`;
     }
 
-    layer.innerHTML = `
-      <div class="ob-dots">
-        <span class="ob-dot ${onboardingStep === 1 ? "active" : ""}"></span>
-        <span class="ob-dot ${onboardingStep === 2 ? "active" : ""}"></span>
-        <span class="ob-dot ${onboardingStep === 3 ? "active" : ""}"></span>
-      </div>
-      ${body}`;
+    let dots = layer.querySelector(".ob-dots");
+    if (!dots) {
+      layer.innerHTML = `
+        <div class="ob-dots">
+          <span class="ob-dot" data-ob-dot="1"></span>
+          <span class="ob-dot" data-ob-dot="2"></span>
+          <span class="ob-dot" data-ob-dot="3"></span>
+        </div>
+        <div id="obBodySlot" style="flex:1;min-height:0;display:flex;flex-direction:column;"></div>`;
+      dots = layer.querySelector(".ob-dots");
+    }
+    dots.querySelectorAll("[data-ob-dot]").forEach((d) => {
+      d.classList.toggle("active", Number(d.dataset.obDot) === onboardingStep);
+    });
+    const slot = layer.querySelector("#obBodySlot");
+    if (slot) slot.innerHTML = `<div class="ob-body">${body}</div>`;
 
     const finishOb = async () => {
       onboardingActive = false;
@@ -2347,7 +2378,8 @@
       if (!currentPageEl) {
         renderInPlace();
       } else if (prevSig !== nextSig && !menuOpen && !isTypingInInput()) {
-        renderInPlace();
+        const protectSheet = activeSheet === "editor" || activeSheet === "import";
+        renderInPlace({ skipSheet: protectSheet });
       } else {
         patchLiveHomeTelemetry();
         if (activeSheet === "diag") {
@@ -2409,6 +2441,10 @@
       if (menuOpen) closeDropdown();
       else if (activeSheet) closeSheet();
       else if (pinnedInfoBtn) hideInfoPopover();
+      else if (!onboardingActive && activeScreen !== "home") {
+        const backBtn = currentPageEl?.querySelector(".nav-back-btn");
+        if (backBtn) backBtn.click();
+      }
     }
   });
 

@@ -478,7 +478,7 @@ func (s *AppState) SetKillSwitch(enable bool) (string, error) {
 }
 
 func (s *AppState) EmergencyReset() (string, error) {
-	if !s.beginBusy("Восстанавливаем сеть…") {
+	if !s.beginBusy("Выполняем аварийный сброс…") {
 		return "", fmt.Errorf("Выполняется другая операция")
 	}
 	defer s.endBusy()
@@ -488,7 +488,7 @@ func (s *AppState) EmergencyReset() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "Сеть восстановлена · DNS сброшен", nil
+	return "Аварийный сброс выполнен · DNS очищен", nil
 }
 
 func (s *AppState) SaveAndApplyRules(newRules VpnRulesConfig) (string, error) {
