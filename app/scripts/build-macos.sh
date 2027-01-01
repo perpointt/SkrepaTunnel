@@ -143,12 +143,25 @@ mkdir -p "$DMG_STAGE"
 cp -R "$APP_BUNDLE" "$DMG_STAGE/SkrepaTunnel.app"
 ln -s /Applications "$DMG_STAGE/Applications"
 
-hdiutil create \
-  -volname "SkrepaTunnel ${VERSION}" \
-  -srcfolder "$DMG_STAGE" \
-  -ov \
-  -format UDZO \
-  "$OUT_DIR/$DMG_NAME" >/dev/null
+DMG_OK=0
+for attempt in 1 2 3 4 5; do
+  if hdiutil create \
+    -volname "SkrepaTunnel ${VERSION}" \
+    -srcfolder "$DMG_STAGE" \
+    -ov \
+    -format UDZO \
+    "$OUT_DIR/$DMG_NAME" >/dev/null; then
+    DMG_OK=1
+    break
+  fi
+  echo "hdiutil create attempt ${attempt} failed (likely Spotlight Resource busy); retrying in 4s..." >&2
+  hdiutil detach "/Volumes/SkrepaTunnel ${VERSION}" -force >/dev/null 2>&1 || true
+  sleep 4
+done
+if [[ "$DMG_OK" -ne 1 ]]; then
+  echo "ERROR: hdiutil create failed after 5 attempts" >&2
+  exit 1
+fi
 
 rm -rf "$DMG_STAGE"
 
