@@ -77,7 +77,7 @@
   3. Параллельно собирает установщики:
      - **Windows x64** (`-windows-amd64-setup.exe`, NSIS) на `ubuntu-22.04`;
      - **Linux x64** (`-linux-amd64.deb` + `.tar.gz`) на `ubuntu-22.04`;
-     - **macOS Apple Silicon + Intel** (`-macos-arm64.{dmg,zip}`, `-macos-amd64.{dmg,zip}`) на `macos-14`.
+     - **macOS Apple Silicon + Intel** (`-macos-arm64.{dmg,zip}`, `-macos-amd64.{dmg,zip}`) на `macos-latest`.
   4. Только если **все** сборки прошли успешно, формирует единый `SHA256SUMS.txt` и создаёт **Draft GitHub Release** (проверяешь установщики и жмёшь **Publish release**).
 
 Локальная сборка (при необходимости):
