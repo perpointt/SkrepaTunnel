@@ -223,6 +223,10 @@ func (c *SystemController) detectPhysicalNetCached(force bool) (iface, service, 
 }
 
 func (c *SystemController) Start(clash *ClashClient) error {
+	return c.startInternal(clash, true)
+}
+
+func (c *SystemController) startInternal(clash *ClashClient, rebuild bool) error {
 	if !IsWindowsAdmin() {
 		return fmt.Errorf("Нужны права администратора. Нажми «Настроить систему» на главном экране.")
 	}
@@ -233,12 +237,14 @@ func (c *SystemController) Start(clash *ClashClient) error {
 		return fmt.Errorf("Не найден драйвер %s", c.paths.WintunDLL)
 	}
 
-	_, _, dns := c.detectPhysicalNetCached(true)
-	if _, _, err := BuildConfigs(c.paths, dns, c.paths.Singbox); err != nil {
-		return err
+	if rebuild {
+		_, _, dns := c.detectPhysicalNetCached(true)
+		if _, _, err := BuildConfigs(c.paths, dns, c.paths.Singbox); err != nil {
+			return err
+		}
 	}
 
-	_ = c.stopProcesses()
+	_ = c.stopProcesses(clash)
 	c.rotateLogIfBig()
 
 	logF, err := os.OpenFile(c.paths.LogFilePath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -292,13 +298,13 @@ func (c *SystemController) Start(clash *ClashClient) error {
 		time.Sleep(250 * time.Millisecond)
 	}
 
-	_ = c.stopProcesses()
+	_ = c.stopProcesses(clash)
 	flushWindowsDNS()
 	return fmt.Errorf("sing-box не запустился вовремя. Подробности:\n%s", tailFileString(c.paths.LogFilePath(), 15))
 }
 
 func (c *SystemController) Stop() error {
-	err := c.stopProcesses()
+	err := c.stopProcesses(nil)
 	flushWindowsDNS()
 	return err
 }
@@ -313,12 +319,12 @@ func (c *SystemController) Reload(clash *ClashClient, resetCache bool) error {
 	}
 	st := c.Status(clash)
 	if st.VpnRunning {
-		return c.Start(clash)
+		return c.startInternal(clash, false)
 	}
 	return nil
 }
 
-func (c *SystemController) stopProcesses() error {
+func (c *SystemController) stopProcesses(clash *ClashClient) error {
 	c.mu.Lock()
 	proc := c.proc
 	c.proc = nil
@@ -338,7 +344,17 @@ func (c *SystemController) stopProcesses() error {
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps)
 	hideCmdWindow(cmd)
 	_ = cmd.Run()
-	time.Sleep(300 * time.Millisecond)
+
+	// Wait for old Clash API / Wintun handle to release cleanly before restarting
+	if clash != nil {
+		for i := 0; i < 12; i++ {
+			if !clash.IsUp() {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	time.Sleep(250 * time.Millisecond)
 	return nil
 }
 
@@ -387,7 +403,7 @@ func (c *SystemController) KillSwitchOff() error {
 }
 
 func (c *SystemController) EmergencyOff() error {
-	_ = c.stopProcesses()
+	_ = c.stopProcesses(nil)
 	if IsWindowsAdmin() {
 		_, _ = runNetsh("advfirewall", "set", "allprofiles", "firewallpolicy", "blockinbound,allowoutbound")
 		c.deleteAllKSRules()

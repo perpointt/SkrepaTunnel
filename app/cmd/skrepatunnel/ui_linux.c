@@ -10,7 +10,6 @@
 extern int goLinuxNeedsStopOnQuit(void);
 extern void goLinuxToggleVPN(void);
 extern void goLinuxToggleKS(void);
-extern void goLinuxEmergencyReset(void);
 extern void goLinuxStopBeforeQuit(void);
 
 static GtkWidget *g_window = NULL;
@@ -50,11 +49,6 @@ static void on_menu_toggle_vpn(GtkMenuItem *item, gpointer data) {
 static void on_menu_toggle_ks(GtkMenuItem *item, gpointer data) {
     (void)item; (void)data;
     goLinuxToggleKS();
-}
-
-static void on_menu_reset(GtkMenuItem *item, gpointer data) {
-    (void)item; (void)data;
-    goLinuxEmergencyReset();
 }
 
 static void on_menu_quit(GtkMenuItem *item, gpointer data) {
@@ -286,10 +280,6 @@ void skrepa_linux_run(const char *url, const char *icon_path) {
     g_ks_item = gtk_menu_item_new_with_label("Включить Kill Switch");
     g_signal_connect(g_ks_item, "activate", G_CALLBACK(on_menu_toggle_ks), NULL);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), g_ks_item);
-
-    GtkWidget *reset_item = gtk_menu_item_new_with_label("Восстановить сеть (сброс)");
-    g_signal_connect(reset_item, "activate", G_CALLBACK(on_menu_reset), NULL);
-    gtk_menu_shell_append(GTK_MENU_SHELL(menu), reset_item);
 
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
     GtkWidget *quit_item = gtk_menu_item_new_with_label("Выйти");

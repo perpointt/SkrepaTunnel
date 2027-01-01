@@ -19,7 +19,7 @@ const (
 	macHelperPath          = "/usr/local/libexec/skrepa-ctl"
 	macInstalledSingbox    = "/usr/local/libexec/skrepa-singbox"
 	macInstalledBuilder    = "/usr/local/libexec/skrepa-builder"
-	macRequiredHelperVer   = 5
+	macRequiredHelperVer   = 6
 	macSystemLogFile       = "/var/log/skrepatunnel-singbox.log"
 )
 

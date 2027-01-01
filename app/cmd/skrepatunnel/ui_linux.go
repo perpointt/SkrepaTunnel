@@ -84,19 +84,6 @@ func goLinuxToggleKS() {
 	}()
 }
 
-//export goLinuxEmergencyReset
-func goLinuxEmergencyReset() {
-	linuxMu.Lock()
-	st := linuxState
-	linuxMu.Unlock()
-	if st == nil {
-		return
-	}
-	go func() {
-		_, _ = st.EmergencyReset()
-	}()
-}
-
 //export goLinuxStopBeforeQuit
 func goLinuxStopBeforeQuit() {
 	linuxMu.Lock()

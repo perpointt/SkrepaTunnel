@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# SKREPA_HELPER_VERSION=2
+# SKREPA_HELPER_VERSION=3
 # SkrepaTunnel privileged system controller for Linux (Ubuntu/Debian)
 # Installed to: /usr/libexec/skrepatunnel/skrepa-ctl (root:root, 0755)
 # Runtime config loaded from: /etc/skrepatunnel.conf (root:root, 0644)
@@ -39,6 +39,7 @@ TUN_IF="skrepa0"
 
 VPN_MARKER="${RUNTIME_DIR}/vpn-enabled"
 KS_MARKER="${RUNTIME_DIR}/ks-enabled"
+LOCK_DIR="${RUNTIME_DIR}/skrepa-ctl.lock"
 LOG_FILE="/var/log/skrepatunnel-singbox.log"
 
 export PATH="/usr/libexec/skrepatunnel:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -48,6 +49,39 @@ require_root() {
     echo "ERROR: skrepa-ctl $1 requires root (use sudo ${LIBEXEC_DIR}/skrepa-ctl $1)" >&2
     exit 1
   fi
+}
+
+LOCK_HELD="false"
+
+release_lock() {
+  if [[ "$LOCK_HELD" == "true" ]]; then
+    rm -rf "$LOCK_DIR" 2>/dev/null || true
+    LOCK_HELD="false"
+  fi
+}
+
+acquire_lock() {
+  if [[ "$LOCK_HELD" == "true" ]]; then
+    return 0
+  fi
+  ensure_runtime_dir
+  local i owner_pid
+  for i in $(seq 1 60); do
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+      echo "$$" > "${LOCK_DIR}/pid" 2>/dev/null || true
+      LOCK_HELD="true"
+      trap release_lock EXIT INT TERM
+      return 0
+    fi
+    owner_pid=$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)
+    if [[ -n "$owner_pid" ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
+      rm -rf "$LOCK_DIR" 2>/dev/null || true
+      continue
+    fi
+    sleep 0.25
+  done
+  echo "ERROR: другая системная операция SkrepaTunnel ещё выполняется" >&2
+  exit 1
 }
 
 ensure_runtime_dir() {
@@ -92,13 +126,20 @@ is_clash_api_up() {
 }
 
 wait_for_singbox() {
-  local i
+  local old_pid="${1:-}"
+  local i cur_pid
   for i in $(seq 1 28); do
-    if [[ -n "$(get_singbox_pid)" ]] && is_clash_api_up; then
-      return 0
+    cur_pid=$(get_singbox_pid)
+    if [[ -n "$cur_pid" ]]; then
+      if [[ -z "$old_pid" || "$cur_pid" != "$old_pid" ]] && is_clash_api_up; then
+        return 0
+      fi
     fi
     sleep 0.25
   done
+  if [[ -n "$(get_singbox_pid)" ]] && is_clash_api_up; then
+    return 0
+  fi
   return 1
 }
 
@@ -211,13 +252,15 @@ cmd_status() {
 
 cmd_start() {
   require_root "start"
-  local netinfo ifname service dns
+  acquire_lock
+  local netinfo ifname service dns old_pid
   netinfo=$(detect_physical_net)
   IFS='|' read -r ifname service dns <<< "$netinfo"
 
   run_builder "$dns"
   rotate_log_if_big
 
+  old_pid=$(get_singbox_pid)
   systemctl stop "$SERVICE_NAME" 2>/dev/null || true
   pkill -TERM -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null || true
   sleep 0.2
@@ -227,7 +270,7 @@ cmd_start() {
 
   systemctl start "$SERVICE_NAME"
 
-  if wait_for_singbox; then
+  if wait_for_singbox "$old_pid"; then
     configure_tun_dns
     echo "OK: SkrepaTunnel started (PID $(get_singbox_pid))"
     return 0
@@ -243,6 +286,7 @@ cmd_start() {
 
 cmd_stop() {
   require_root "stop"
+  acquire_lock
   rm -f "$VPN_MARKER"
   systemctl stop "$SERVICE_NAME" 2>/dev/null || true
   pkill -TERM -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null || true
@@ -255,12 +299,13 @@ cmd_stop() {
 
 cmd_reload() {
   require_root "reload"
+  acquire_lock
   local reset_cache="false"
   if [[ "${1:-}" == "--reset-cache" ]]; then
     reset_cache="true"
   fi
 
-  local netinfo ifname service dns
+  local netinfo ifname service dns old_pid
   netinfo=$(detect_physical_net)
   IFS='|' read -r ifname service dns <<< "$netinfo"
 
@@ -269,11 +314,12 @@ cmd_reload() {
     rm -f "$CACHE_DB"
   fi
 
-  if [[ -n "$(get_singbox_pid)" || -f "$VPN_MARKER" ]]; then
+  old_pid=$(get_singbox_pid)
+  if [[ -n "$old_pid" || -f "$VPN_MARKER" ]]; then
     rotate_log_if_big
     touch "$VPN_MARKER"
     systemctl restart "$SERVICE_NAME"
-    if wait_for_singbox; then
+    if wait_for_singbox "$old_pid"; then
       configure_tun_dns
       echo "OK: SkrepaTunnel reloaded (PID $(get_singbox_pid))"
     else
@@ -288,6 +334,7 @@ cmd_reload() {
 
 cmd_killswitch_on() {
   require_root "killswitch-on"
+  acquire_lock
   if ! command -v nft >/dev/null 2>&1; then
     echo "ERROR: nftables (nft) не установлен. Установи: sudo apt install nftables" >&2
     return 1
@@ -326,6 +373,7 @@ EOF
 
 cmd_killswitch_off() {
   require_root "killswitch-off"
+  acquire_lock
   if command -v nft >/dev/null 2>&1; then
     nft delete table inet "$NFT_TABLE" 2>/dev/null || true
   fi
@@ -335,6 +383,7 @@ cmd_killswitch_off() {
 
 cmd_emergency_off() {
   require_root "emergency-off"
+  acquire_lock
   set +e
   rm -f "$VPN_MARKER" "$KS_MARKER"
   systemctl stop "$SERVICE_NAME" 2>/dev/null

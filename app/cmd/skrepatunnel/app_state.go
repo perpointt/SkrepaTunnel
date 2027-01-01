@@ -110,14 +110,25 @@ func (s *AppState) StartPolling() {
 	}()
 
 	go func() {
-		// Silent startup update check after UI settles
-		timer := time.NewTimer(6 * time.Second)
-		defer timer.Stop()
+		// Check for updates shortly after startup, then periodically every 24 hours.
+		timer := time.NewTimer(3 * time.Second)
 		select {
 		case <-s.stopPoll:
+			timer.Stop()
 			return
 		case <-timer.C:
 			_, _ = s.CheckUpdates()
+		}
+
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.stopPoll:
+				return
+			case <-ticker.C:
+				_, _ = s.CheckUpdates()
+			}
 		}
 	}()
 
@@ -432,13 +443,12 @@ func (s *AppState) ToggleVPN() (string, error) {
 		go func() {
 			_, _, _ = s.CheckIP()
 		}()
-		return "SkrepaTunnel подключён", nil
+		return "VPN подключён", nil
 	}
-	extra := ""
 	if st.KillSwitchEnabled {
-		extra = " (Kill Switch продолжает блокировать утечки)"
+		return "VPN остановлен · Kill Switch активен", nil
 	}
-	return "VPN остановлен" + extra, nil
+	return "VPN остановлен", nil
 }
 
 func (s *AppState) SetKillSwitch(enable bool) (string, error) {
@@ -462,9 +472,9 @@ func (s *AppState) SetKillSwitch(enable bool) (string, error) {
 		return "", err
 	}
 	if enable {
-		return "Kill Switch включён — прямой выход мимо VPN заблокирован", nil
+		return "Kill Switch включён — прямой выход заблокирован", nil
 	}
-	return "Kill Switch отключён — обычный режим сети", nil
+	return "Kill Switch выключен", nil
 }
 
 func (s *AppState) EmergencyReset() (string, error) {
@@ -478,7 +488,7 @@ func (s *AppState) EmergencyReset() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "Сеть восстановлена: VPN и Kill Switch выключены, DNS сброшен", nil
+	return "Сеть восстановлена · DNS сброшен", nil
 }
 
 func (s *AppState) SaveAndApplyRules(newRules VpnRulesConfig) (string, error) {
@@ -486,6 +496,10 @@ func (s *AppState) SaveAndApplyRules(newRules VpnRulesConfig) (string, error) {
 		return "", fmt.Errorf("Выполняется другая операция")
 	}
 	defer s.endBusy()
+
+	s.mu.RLock()
+	prevRules := s.rules
+	s.mu.RUnlock()
 
 	MigrateStrayIPs(&newRules)
 	if err := writeJSONAtomic(s.paths.RulesPath(), newRules, 0o644); err != nil {
@@ -499,11 +513,17 @@ func (s *AppState) SaveAndApplyRules(newRules VpnRulesConfig) (string, error) {
 		return "Правила сохранены", nil
 	}
 	if err := s.ctl.Reload(s.clash, false); err != nil {
+		// Rollback rules file & in-memory state if reload/validation failed
+		_ = writeJSONAtomic(s.paths.RulesPath(), prevRules, 0o644)
+		s.mu.Lock()
+		s.rules = prevRules
+		s.mu.Unlock()
 		s.RefreshStatus()
 		return "", fmt.Errorf("Ошибка применения правил: %w", err)
 	}
 	s.RefreshStatus()
-	return "Правила сохранены и применены", nil
+	s.RefreshClashProxies()
+	return "Правила применены", nil
 }
 
 func (s *AppState) AddTargetToVPN(rawTarget string, applyImmediately bool) (string, error) {
@@ -552,6 +572,7 @@ func (s *AppState) SetRoutingMode(mode string) (string, error) {
 	defer s.endBusy()
 
 	s.mu.RLock()
+	prevRules := s.rules
 	cfg := s.rules
 	vpnOn := s.status.VpnRunning
 	s.mu.RUnlock()
@@ -567,6 +588,10 @@ func (s *AppState) SetRoutingMode(mode string) (string, error) {
 
 	if vpnOn && s.hasEnabledProfile() {
 		if err := s.ctl.Reload(s.clash, false); err != nil {
+			_ = writeJSONAtomic(s.paths.RulesPath(), prevRules, 0o644)
+			s.mu.Lock()
+			s.rules = prevRules
+			s.mu.Unlock()
 			s.RefreshStatus()
 			return "", fmt.Errorf("Ошибка применения режима: %w", err)
 		}
@@ -677,7 +702,7 @@ func (s *AppState) PingProxies() (map[string]int, error) {
 	s.mu.RUnlock()
 
 	if !apiUp {
-		return nil, fmt.Errorf("Включи VPN для замера задержки (или запусти «Проверка серверов» в «Ещё»)")
+		return nil, fmt.Errorf("Включи VPN для замера задержки (или открой «Проверка серверов» в Настройках)")
 	}
 
 	results := make(map[string]int)
@@ -833,6 +858,11 @@ func (s *AppState) CheckIP() (*IpCheckResult, string, error) {
 }
 
 func (s *AppState) UpdateRuleSets() (string, error) {
+	if !s.beginBusy("Обновляем готовые списки…") {
+		return "", fmt.Errorf("Выполняется другая операция")
+	}
+	defer s.endBusy()
+
 	s.mu.Lock()
 	if s.updatingRuleSets {
 		s.mu.Unlock()
@@ -856,6 +886,7 @@ func (s *AppState) UpdateRuleSets() (string, error) {
 			return "", fmt.Errorf("Списки скачаны (%d/21), но ошибка перезагрузки: %w", updated, err)
 		}
 		s.RefreshStatus()
+		s.RefreshClashProxies()
 	}
 	if len(errs) > 0 {
 		return "Частично обновлено: " + formatRuleSetUpdateError(updated, errs), nil

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# SKREPA_HELPER_VERSION=5
+# SKREPA_HELPER_VERSION=6
 # SkrepaTunnel privileged system controller (zero Python / zero Homebrew dependency)
 # Installed to: /usr/local/libexec/skrepa-ctl (root:wheel, 0755)
 # Runtime config loaded from: /etc/skrepatunnel.conf (root:wheel, 0644)
@@ -48,6 +48,7 @@ VPN_MARKER="/var/db/skrepatunnel.vpn-enabled"
 KS_MARKER="/var/db/skrepatunnel.ks-enabled"
 PF_TOKEN_FILE="/var/db/skrepatunnel.pf-token"
 STATE_FILE="/var/db/skrepatunnel.state"
+LOCK_DIR="/var/db/skrepatunnel.lock"
 LOG_FILE="/var/log/skrepatunnel-singbox.log"
 
 export PATH="/usr/local/libexec:/usr/local/bin:/opt/homebrew/bin:/usr/sbin:/sbin:/usr/bin:/bin"
@@ -56,6 +57,80 @@ require_root() {
   if [[ "$(id -u)" -ne 0 ]]; then
     echo "ERROR: skrepa-ctl $1 requires root (use sudo /usr/local/libexec/skrepa-ctl $1)" >&2
     exit 1
+  fi
+}
+
+LOCK_HELD="false"
+
+release_lock() {
+  if [[ "$LOCK_HELD" == "true" ]]; then
+    rm -rf "$LOCK_DIR" 2>/dev/null || true
+    LOCK_HELD="false"
+  fi
+}
+
+acquire_lock() {
+  if [[ "$LOCK_HELD" == "true" ]]; then
+    return 0
+  fi
+  local i owner_pid
+  for i in $(seq 1 60); do
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+      echo "$$" > "${LOCK_DIR}/pid" 2>/dev/null || true
+      LOCK_HELD="true"
+      trap release_lock EXIT INT TERM
+      return 0
+    fi
+    # Recover stale lock if holder PID is no longer alive
+    owner_pid=$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)
+    if [[ -n "$owner_pid" ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
+      rm -rf "$LOCK_DIR" 2>/dev/null || true
+      continue
+    fi
+    sleep 0.25
+  done
+  echo "ERROR: другая системная операция SkrepaTunnel ещё выполняется" >&2
+  exit 1
+}
+
+is_daemon_loaded() {
+  launchctl print "system/${DAEMON_LABEL}" >/dev/null 2>&1
+}
+
+wait_daemon_unloaded() {
+  local i
+  for i in $(seq 1 20); do
+    if ! is_daemon_loaded; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
+bootstrap_and_kickstart_daemon() {
+  local attempt
+  for attempt in 1 2 3 4; do
+    if is_daemon_loaded; then
+      if launchctl kickstart -k "system/${DAEMON_LABEL}" >/dev/null 2>&1; then
+        return 0
+      fi
+      launchctl bootout "system/${DAEMON_LABEL}" 2>/dev/null || true
+      wait_daemon_unloaded || true
+    fi
+    if launchctl bootstrap system "$DAEMON_PLIST" >/dev/null 2>&1; then
+      launchctl kickstart -k "system/${DAEMON_LABEL}" >/dev/null 2>&1 || true
+      return 0
+    fi
+    # launchd bootout is asynchronous; if domain is still settling, wait briefly and retry
+    sleep 0.45
+  done
+  # Final attempt with stderr preserved for diagnostics
+  if is_daemon_loaded; then
+    launchctl kickstart -k "system/${DAEMON_LABEL}"
+  else
+    launchctl bootstrap system "$DAEMON_PLIST"
+    launchctl kickstart -k "system/${DAEMON_LABEL}"
   fi
 }
 
@@ -222,13 +297,21 @@ is_clash_api_up() {
 }
 
 wait_for_singbox() {
-  local i
-  for i in $(seq 1 24); do
-    if [[ -n "$(get_singbox_pid)" ]] && is_clash_api_up; then
-      return 0
+  local old_pid="${1:-}"
+  local i cur_pid
+  for i in $(seq 1 28); do
+    cur_pid=$(get_singbox_pid)
+    if [[ -n "$cur_pid" ]]; then
+      if [[ -z "$old_pid" || "$cur_pid" != "$old_pid" ]] && is_clash_api_up; then
+        return 0
+      fi
     fi
     sleep 0.25
   done
+  # Fallback: accept running process if launchd kept same PID or finished slowly
+  if [[ -n "$(get_singbox_pid)" ]] && is_clash_api_up; then
+    return 0
+  fi
   return 1
 }
 
@@ -274,7 +357,8 @@ cmd_status() {
 
 cmd_start() {
   require_root "start"
-  local netinfo ifname service dns orig_dns
+  acquire_lock
+  local netinfo ifname service dns orig_dns old_pid
   netinfo=$(detect_physical_net)
   IFS='|' read -r ifname service dns <<< "$netinfo"
   orig_dns=$(capture_orig_dns "$service")
@@ -284,8 +368,11 @@ cmd_start() {
   run_builder "$dns"
   rotate_log_if_big
 
-  pkill -TERM -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null || true
-  sleep 0.3
+  old_pid=$(get_singbox_pid)
+  if ! is_daemon_loaded && [[ -n "$old_pid" ]]; then
+    pkill -TERM -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null || true
+    sleep 0.3
+  fi
 
   touch "$VPN_MARKER"
   chmod 644 "$VPN_MARKER"
@@ -293,17 +380,16 @@ cmd_start() {
   networksetup -setdnsservers "$service" 172.19.0.2 2>/dev/null || true
   dscacheutil -flushcache 2>/dev/null || true
 
-  launchctl bootout "system/${DAEMON_LABEL}" 2>/dev/null || true
-  launchctl bootstrap system "$DAEMON_PLIST"
-  launchctl kickstart -k "system/${DAEMON_LABEL}"
+  bootstrap_and_kickstart_daemon
 
-  if wait_for_singbox; then
+  if wait_for_singbox "$old_pid"; then
     echo "OK: SkrepaTunnel started (PID $(get_singbox_pid))"
     return 0
   else
     echo "ERROR: sing-box did not come up in time; restoring DNS" >&2
     rm -f "$VPN_MARKER"
     launchctl bootout "system/${DAEMON_LABEL}" 2>/dev/null || true
+    wait_daemon_unloaded || true
     restore_dns
     tail -n 30 "$LOG_FILE" >&2 || true
     return 1
@@ -312,10 +398,12 @@ cmd_start() {
 
 cmd_stop() {
   require_root "stop"
+  acquire_lock
   rm -f "$VPN_MARKER"
   launchctl bootout "system/${DAEMON_LABEL}" 2>/dev/null || true
+  wait_daemon_unloaded || true
   pkill -TERM -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null || true
-  sleep 0.4
+  sleep 0.3
   pkill -KILL -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null || true
   restore_dns
   echo "OK: SkrepaTunnel stopped (Kill Switch untouched)"
@@ -323,12 +411,13 @@ cmd_stop() {
 
 cmd_reload() {
   require_root "reload"
+  acquire_lock
   local reset_cache="false"
   if [[ "${1:-}" == "--reset-cache" ]]; then
     reset_cache="true"
   fi
 
-  local netinfo ifname service dns orig_dns
+  local netinfo ifname service dns orig_dns old_pid
   netinfo=$(detect_physical_net)
   IFS='|' read -r ifname service dns <<< "$netinfo"
   orig_dns=$(capture_orig_dns "$service")
@@ -340,14 +429,13 @@ cmd_reload() {
     rm -f "$CACHE_DB"
   fi
 
-  if [[ -n "$(get_singbox_pid)" || -f "$VPN_MARKER" ]]; then
+  old_pid=$(get_singbox_pid)
+  if [[ -n "$old_pid" || -f "$VPN_MARKER" ]]; then
     rotate_log_if_big
     networksetup -setdnsservers "$service" 172.19.0.2 2>/dev/null || true
     touch "$VPN_MARKER"
-    launchctl bootout "system/${DAEMON_LABEL}" 2>/dev/null || true
-    launchctl bootstrap system "$DAEMON_PLIST"
-    launchctl kickstart -k "system/${DAEMON_LABEL}"
-    if wait_for_singbox; then
+    bootstrap_and_kickstart_daemon
+    if wait_for_singbox "$old_pid"; then
       echo "OK: SkrepaTunnel reloaded (PID $(get_singbox_pid))"
     else
       echo "ERROR: sing-box failed after reload" >&2
@@ -361,6 +449,7 @@ cmd_reload() {
 
 cmd_killswitch_on() {
   require_root "killswitch-on"
+  acquire_lock
 
   if ! dscl . -read "/Groups/${SKREPA_GROUP}" >/dev/null 2>&1; then
     echo "ERROR: system group ${SKREPA_GROUP} not found." >&2
@@ -428,6 +517,7 @@ EOF
 
 cmd_killswitch_off() {
   require_root "killswitch-off"
+  acquire_lock
   pfctl -a "$PF_ANCHOR" -F all 2>/dev/null || true
   : > "$PF_ANCHOR_FILE" 2>/dev/null || true
   if [[ -f "$PF_TOKEN_FILE" ]]; then
@@ -444,9 +534,11 @@ cmd_killswitch_off() {
 
 cmd_emergency_off() {
   require_root "emergency-off"
+  acquire_lock
   set +e
   rm -f "$VPN_MARKER" "$KS_MARKER"
   launchctl bootout "system/${DAEMON_LABEL}" 2>/dev/null
+  wait_daemon_unloaded 2>/dev/null || true
   pkill -TERM -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null
   sleep 0.3
   pkill -KILL -f "^${SINGBOX} run -c ${CLIENT_CFG}$" 2>/dev/null

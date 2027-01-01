@@ -67,7 +67,6 @@ const (
 	cmdToggleVPN = 1001
 	cmdToggleKS  = 1002
 	cmdOpenMain  = 1003
-	cmdEmergency = 1004
 	cmdQuit      = 1005
 	cmdServerMin = 2000
 )
@@ -321,12 +320,6 @@ func (t *trayManager) ShowContextMenu() {
 
 	appendMenuText(menu, mfString, cmdOpenMain, "Открыть SkrepaTunnel")
 
-	emFlags := uintptr(mfString)
-	if !snap.Status.IsAdmin {
-		emFlags |= mfGrayed | mfDisabled
-	}
-	appendMenuText(menu, emFlags, cmdEmergency, "Восстановить сеть")
-
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	appendMenuText(menu, mfString, cmdQuit, "Выйти")
 
@@ -350,9 +343,6 @@ func (t *trayManager) HandleCommand(cmdID uint32) bool {
 		if t.onOpenMainWindow != nil {
 			t.onOpenMainWindow()
 		}
-		return true
-	case cmdEmergency:
-		go func() { _, _ = t.state.EmergencyReset() }()
 		return true
 	case cmdQuit:
 		if t.onExplicitQuit != nil {

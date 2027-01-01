@@ -69,19 +69,6 @@ func goDarwinToggleKS() {
 	}()
 }
 
-//export goDarwinEmergencyReset
-func goDarwinEmergencyReset() {
-	darwinMu.Lock()
-	st := darwinState
-	darwinMu.Unlock()
-	if st == nil {
-		return
-	}
-	go func() {
-		_, _ = st.EmergencyReset()
-	}()
-}
-
 //export goDarwinStopBeforeQuit
 func goDarwinStopBeforeQuit() {
 	darwinMu.Lock()

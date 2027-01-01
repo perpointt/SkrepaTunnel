@@ -8,7 +8,6 @@
 extern int goDarwinNeedsStopOnQuit(void);
 extern void goDarwinToggleVPN(void);
 extern void goDarwinToggleKS(void);
-extern void goDarwinEmergencyReset(void);
 extern void goDarwinStopBeforeQuit(void);
 
 static NSString *const kSkrepaShowNotification = @"local.skrepatunnel.show";
@@ -88,10 +87,6 @@ static SkrepaAppDelegate *gDelegate = nil;
     self.ksToggleItem.target = self;
     [menu addItem:self.ksToggleItem];
 
-    NSMenuItem *resetItem = [[NSMenuItem alloc] initWithTitle:@"Восстановить сеть (сброс)" action:@selector(onMenuEmergencyReset:) keyEquivalent:@""];
-    resetItem.target = self;
-    [menu addItem:resetItem];
-
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Выйти" action:@selector(requestExplicitQuit:) keyEquivalent:@""];
     quitItem.target = self;
@@ -114,7 +109,7 @@ static SkrepaAppDelegate *gDelegate = nil;
                                                   defer:NO];
     self.window.title = @"SkrepaTunnel";
     self.window.titlebarAppearsTransparent = YES;
-    self.window.titleVisibility = NSWindowTitleHidden;
+    self.window.titleVisibility = NSWindowTitleVisible;
     self.window.movableByWindowBackground = YES;
     self.window.minSize = NSMakeSize(372, 640);
     self.window.maxSize = NSMakeSize(520, 1200);
@@ -139,7 +134,10 @@ static SkrepaAppDelegate *gDelegate = nil;
     if (getenv("SKREPA_DEBUG") != NULL) {
         [cfg.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
     }
-    self.webView = [[WKWebView alloc] initWithFrame:effectView.bounds configuration:cfg];
+    // Position WKWebView strictly inside contentLayoutRect (below the native macOS titlebar)
+    // so dragging the top titlebar moves the window natively without WKWebView swallowing mouse events.
+    NSRect webFrame = self.window.contentLayoutRect;
+    self.webView = [[WKWebView alloc] initWithFrame:webFrame configuration:cfg];
     self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.webView.navigationDelegate = self;
     self.webView.UIDelegate = self;
@@ -221,10 +219,6 @@ static SkrepaAppDelegate *gDelegate = nil;
 
 - (void)onMenuToggleKS:(id)sender {
     goDarwinToggleKS();
-}
-
-- (void)onMenuEmergencyReset:(id)sender {
-    goDarwinEmergencyReset();
 }
 
 - (void)updateTrayWithVPN:(BOOL)vpnOn ks:(BOOL)ksOn subtitle:(NSString *)subtitle {
