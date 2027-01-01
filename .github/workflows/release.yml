@@ -195,13 +195,9 @@ jobs:
           retention-days: 1
 
   build-macos:
-    name: Build macOS (${{ matrix.arch }}) (.dmg + .zip)
+    name: Build macOS (arm64 + amd64 .dmg + .zip)
     needs: prepare
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64, amd64]
     steps:
       - uses: actions/checkout@v4
 
@@ -216,20 +212,20 @@ jobs:
           go-version-file: app/go.mod
           cache-dependency-path: app/go.sum
 
-      - name: Build macOS .dmg and .zip
+      - name: Build macOS arm64 & amd64 .dmg and .zip
         run: |
-          ./app/scripts/build-macos.sh "${{ needs.prepare.outputs.version }}" "${{ matrix.arch }}" dist
-          codesign --verify --deep --strict "app/build/macos-${{ matrix.arch }}/SkrepaTunnel.app"
-          if [[ "${{ matrix.arch }}" == "arm64" ]]; then
-            "app/build/macos-arm64/SkrepaTunnel.app/Contents/MacOS/SkrepaTunnel" --version
-          fi
+          for arch in arm64 amd64; do
+            ./app/scripts/build-macos.sh "${{ needs.prepare.outputs.version }}" "$arch" dist
+            codesign --verify --deep --strict "app/build/macos-${arch}/SkrepaTunnel.app"
+          done
+          "app/build/macos-arm64/SkrepaTunnel.app/Contents/MacOS/SkrepaTunnel" --version
 
       - uses: actions/upload-artifact@v4
         with:
-          name: release-macos-${{ matrix.arch }}
+          name: release-macos
           path: |
-            dist/SkrepaTunnel-v*-macos-${{ matrix.arch }}.dmg
-            dist/SkrepaTunnel-v*-macos-${{ matrix.arch }}.zip
+            dist/SkrepaTunnel-v*-macos-*.dmg
+            dist/SkrepaTunnel-v*-macos-*.zip
           retention-days: 1
 
   publish:

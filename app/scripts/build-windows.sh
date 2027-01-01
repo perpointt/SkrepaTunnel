@@ -32,6 +32,7 @@ if ! command -v makensis >/dev/null 2>&1; then
 fi
 
 mkdir -p "$CACHE_DIR" "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 if [[ ! -f "$SINGBOX_ZIP" ]]; then
   echo "Downloading sing-box ${SINGBOX_VERSION} for Windows amd64..."

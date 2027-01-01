@@ -23,6 +23,7 @@ DMG_NAME="SkrepaTunnel-v${VERSION}-macos-${ARCH}.dmg"
 ZIP_NAME="SkrepaTunnel-v${VERSION}-macos-${ARCH}.zip"
 
 mkdir -p "$CACHE_DIR" "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 echo "=== 1. Resolving sing-box ${SINGBOX_VERSION} for darwin/${ARCH} ==="
 TMP_EXTRACT="$(mktemp -d)"

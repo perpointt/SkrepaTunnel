@@ -23,6 +23,7 @@ DEB_NAME="SkrepaTunnel-v${VERSION}-linux-${ARCH}.deb"
 TAR_NAME="SkrepaTunnel-v${VERSION}-linux-${ARCH}.tar.gz"
 
 mkdir -p "$CACHE_DIR" "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 echo "=== 1. Resolving sing-box ${SINGBOX_VERSION} for linux/${ARCH} ==="
 TMP_EXTRACT="$(mktemp -d)"
