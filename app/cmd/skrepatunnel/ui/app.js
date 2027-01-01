@@ -104,7 +104,7 @@
   let backFromServers = "home";
   let currentPageEl = null;
 
-  let rulesSubTab = "domains"; // domains | apps | lists | direct
+  let rulesSubTab = "domains"; // domains | apps | lists
   let rulesDraft = null;
   let rulesDirty = false;
   let rulesSearch = "";
@@ -814,38 +814,6 @@
         </div>`;
     }
 
-    if (rulesSubTab === "direct" && isSel) {
-      const dCidrs = r.direct_ip_cidrs || [];
-      const dDoms = r.direct_domain_suffixes || [];
-      return `
-        <div class="tab-pane-anim">
-          <div style="display:flex;align-items:center;justify-content:space-between;padding:0 4px;">
-            <span style="font-size:11.5px;color:var(--w-muted);">Всегда идут напрямую (поверх списков)</span>
-            ${infoIcon("forceDirect")}
-          </div>
-          <div class="input-row">
-            <input id="inpNewDirect" type="text" placeholder="Домен или IP (example.com)" class="glass-input" />
-            <button type="button" id="btnAddDirect" class="add-sq-btn">${ICONS.plusSm}</button>
-          </div>
-          ${(!dCidrs.length && !dDoms.length)
-            ? `<div class="list-group"><div class="empty-box">Список пуст — всё вне списков VPN уже идёт напрямую</div></div>`
-            : `
-              ${dCidrs.length ? `<div class="section-block"><div class="section-label">IP и подсети напрямую</div><div class="list-group">${dCidrs.map((c) => `
-                <div class="list-row">
-                  <span class="row-title mono" style="font-size:12.5px;font-weight:600;">${esc(c)}</span>
-                  <button type="button" data-del-dcidr="${esc(c)}" class="del-btn">${ICONS.close}</button>
-                </div>`).join("")}</div></div>` : ""}
-              ${dDoms.length ? `<div class="section-block"><div class="section-label">Сайты напрямую</div><div class="list-group">${dDoms.map((d) => `
-                <div class="list-row">
-                  <div class="row-stack">
-                    <div class="row-title mono" style="font-size:12.5px;font-weight:600;">${esc(d)}</div>
-                    <div class="row-sub">Всегда напрямую</div>
-                  </div>
-                  <button type="button" data-del-ddom="${esc(d)}" class="del-btn">${ICONS.close}</button>
-                </div>`).join("")}</div></div>` : ""}`}
-        </div>`;
-    }
-
     // Rule-sets ("Списки")
     const enabledSet = new Set(isSel ? r.enabled_rule_sets : r.global_bypass.bypass_rule_sets);
     let catsHtml = "";
@@ -890,9 +858,11 @@
     const r = ensureRulesDraft();
     const isSel = r.routing_mode !== "global";
     const mode = modeMeta(r.routing_mode);
-    const subTabs = isSel
-      ? [{ id: "domains", label: "Сайты" }, { id: "apps", label: "Программы" }, { id: "lists", label: "Списки" }, { id: "direct", label: "Напрямую" }]
-      : [{ id: "domains", label: "Сайты" }, { id: "apps", label: "Программы" }, { id: "lists", label: "Списки" }];
+    const subTabs = [
+      { id: "domains", label: "Сайты" },
+      { id: "apps", label: "Программы" },
+      { id: "lists", label: "Списки" },
+    ];
     if (!subTabs.some((t) => t.id === rulesSubTab)) rulesSubTab = "domains";
     const subIdx = subTabs.findIndex((t) => t.id === rulesSubTab);
 
@@ -1743,35 +1713,6 @@
     pane.querySelectorAll("[data-del-app]").forEach((b) => b.addEventListener("click", () => {
       if (isSel) r.vpn_process_names = r.vpn_process_names.filter((x) => x !== b.dataset.delApp);
       else r.global_bypass.bypass_process_names = r.global_bypass.bypass_process_names.filter((x) => x !== b.dataset.delApp);
-      rulesDirty = true; refreshPane();
-    }));
-
-    // Direct tab
-    const addDirect = async () => {
-      const raw = (pane.querySelector("#inpNewDirect")?.value || "").trim();
-      if (!raw) return;
-      try {
-        const norm = await api("/api/rules/normalize", "POST", { input: raw });
-        if (!norm.value) { showToast("Некорректный домен или IP", "err"); return; }
-        if (norm.kind === "ip") {
-          if (!r.direct_ip_cidrs.includes(norm.value)) r.direct_ip_cidrs.unshift(norm.value);
-          r.vpn_ip_cidrs = r.vpn_ip_cidrs.filter((x) => x !== norm.value);
-        } else {
-          if (!r.direct_domain_suffixes.includes(norm.value)) r.direct_domain_suffixes.unshift(norm.value);
-          r.vpn_domain_suffixes = r.vpn_domain_suffixes.filter((x) => x !== norm.value);
-        }
-        rulesDirty = true; refreshPane();
-        showToast(`Всегда напрямую: ${norm.value}`);
-      } catch (e) { showToast(e.message, "err"); }
-    };
-    pane.querySelector("#btnAddDirect")?.addEventListener("click", addDirect);
-    pane.querySelector("#inpNewDirect")?.addEventListener("keydown", (e) => { if (e.key === "Enter") addDirect(); });
-    pane.querySelectorAll("[data-del-dcidr]").forEach((b) => b.addEventListener("click", () => {
-      r.direct_ip_cidrs = r.direct_ip_cidrs.filter((x) => x !== b.dataset.delDcidr);
-      rulesDirty = true; refreshPane();
-    }));
-    pane.querySelectorAll("[data-del-ddom]").forEach((b) => b.addEventListener("click", () => {
-      r.direct_domain_suffixes = r.direct_domain_suffixes.filter((x) => x !== b.dataset.delDdom);
       rulesDirty = true; refreshPane();
     }));
 

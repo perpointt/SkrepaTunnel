@@ -681,20 +681,23 @@ button, input, textarea, select {
 .list-row.clickable:hover { background: var(--w-surface-hover); }
 .list-row.clickable:active { background: var(--w-surface-strong); }
 
-.row-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.row-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto; }
 .row-stack { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .row-title { font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-sub { font-size: 11.5px; color: var(--w-muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-right {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 5px;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
   font-size: 13px;
   color: var(--w-muted);
 }
 .row-right.picker { color: var(--w-accent-text); font-weight: 500; }
-.row-val-trunc { max-width: 152px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-right svg { flex-shrink: 0; }
+.row-val-trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
 .pill-tag {
   font-size: 10px;
@@ -1329,7 +1332,7 @@ button, input, textarea, select {
 
 .glass-toast {
   position: absolute;
-  top: 12px;
+  top: 56px;
   left: 50%;
   transform: translate3d(-50%, -14px, 0) scale(0.93);
   z-index: 75;
