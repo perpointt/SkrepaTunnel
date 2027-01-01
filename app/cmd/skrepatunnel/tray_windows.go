@@ -446,7 +446,7 @@ func AllowWindowMessageFromLowerIL(hwnd uintptr, msg uint32) {
 // AcquireSingleInstance acquires a named mutex; if already running (and not an elevated relaunch),
 // wakes up the existing window and returns (0, false). During elevated relaunch, waits briefly
 // for the non-elevated predecessor to exit and then acquires the mutex so duplicates are prevented.
-func AcquireSingleInstance(elevatedRelaunch bool) (windows.Handle, bool) {
+func AcquireSingleInstance(_ string, elevatedRelaunch bool) (windows.Handle, bool) {
 	name, _ := windows.UTF16PtrFromString("Local\\SkrepaTunnelSingleInstanceMutex")
 	attempts := 1
 	if elevatedRelaunch {

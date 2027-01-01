@@ -118,17 +118,7 @@ func RunDesktopUI(url string, state *AppState, paths AppPaths) (onElevate func()
 			return err
 		}
 		go func() {
-			globalExplicitQ.Store(true)
-			if globalTray != nil {
-				globalTray.Remove()
-			}
-			if globalWebView != nil {
-				globalWebView.Dispatch(func() {
-					globalWebView.Destroy()
-				})
-			} else {
-				os.Exit(0)
-			}
+			quitDesktopAppNow()
 		}()
 		return nil
 	}
@@ -325,9 +315,7 @@ func quitDesktopAppNow() {
 		globalTray.Remove()
 	}
 	if globalWebView != nil {
-		globalWebView.Dispatch(func() {
-			globalWebView.Destroy()
-		})
+		globalWebView.Terminate()
 	} else {
 		os.Exit(0)
 	}

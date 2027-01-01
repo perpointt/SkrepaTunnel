@@ -57,8 +57,8 @@ func installDownloadedUpdate(archivePath string, paths AppPaths) (string, error)
 		}
 	}
 
-	// Relaunch new version cleanly after quitting current instance
-	relaunch := fmt.Sprintf("sleep 1 && open -n '%s'", escapeSingleQuotes(targetApp))
+	// Relaunch new version cleanly after quitting current instance; --elevated-relaunch makes it wait for the lock
+	relaunch := fmt.Sprintf("sleep 1 && open -n '%s' --args --elevated-relaunch", escapeSingleQuotes(targetApp))
 	_ = exec.Command("/bin/bash", "-c", relaunch).Start()
 
 	go func() {

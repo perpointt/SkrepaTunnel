@@ -2,6 +2,7 @@ package main
 
 import (
 	"embed"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -25,6 +26,7 @@ func main() {
 	versionFlag := flag.Bool("version", false, "Print SkrepaTunnel version and exit")
 	dataDirFlag := flag.String("data-dir", "", "Override SkrepaTunnel data directory")
 	buildConfigFlag := flag.Bool("build-config", false, "Build and validate sing-box configs and exit")
+	listProfilesFlag := flag.Bool("list-profiles", false, "List enabled server profiles as index|name and exit")
 	directDNSFlag := flag.String("direct-dns", "", "Direct DNS IP for --build-config")
 	singboxFlag := flag.String("singbox", "", "Override sing-box binary path")
 	outClientFlag := flag.String("out-client", "", "Override client-config.json output path for --build-config")
@@ -74,6 +76,28 @@ func main() {
 		return
 	}
 
+	if *listProfilesFlag {
+		data, err := os.ReadFile(paths.ProfilesPath())
+		if err != nil {
+			os.Exit(0)
+		}
+		var pf ProfilesFile
+		if json.Unmarshal(data, &pf) != nil {
+			os.Exit(0)
+		}
+		idx := 0
+		for _, p := range pf.Profiles {
+			if p.Enabled {
+				fmt.Printf("%d|%s\n", idx, p.Name)
+				idx++
+				if idx >= 6 {
+					break
+				}
+			}
+		}
+		return
+	}
+
 	if *buildConfigFlag {
 		if err := BootstrapDataDirectory(paths); err != nil {
 			fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
@@ -88,7 +112,7 @@ func main() {
 		return
 	}
 
-	lockHandle, ok := AcquireSingleInstance(*elevatedRelaunchFlag)
+	lockHandle, ok := AcquireSingleInstance(paths.DataDir, *elevatedRelaunchFlag)
 	if !ok {
 		return
 	}

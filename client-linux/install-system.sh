@@ -26,6 +26,11 @@ done
 if [[ -z "$APP_USER" ]]; then
   APP_USER="${SUDO_USER:-${PKEXEC_UID:+$(getent passwd "$PKEXEC_UID" | cut -d: -f1)}}"
 fi
+if [[ -z "$APP_USER" && -f /etc/skrepatunnel.conf ]]; then
+  # Preserve previously configured user on .deb upgrades when SUDO_USER/PKEXEC_UID are cleared
+  # shellcheck disable=SC1091
+  source /etc/skrepatunnel.conf || true
+fi
 
 SKREPA_GROUP="_skrepa"
 LIBEXEC_DIR="/usr/libexec/skrepatunnel"

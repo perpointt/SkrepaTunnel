@@ -27,7 +27,7 @@ var (
 	darwinState *AppState
 )
 
-func notifyExistingInstance() {
+func notifyExistingInstance(_ string) {
 	C.skrepa_darwin_notify_existing()
 }
 
@@ -143,6 +143,9 @@ func RunDesktopUI(url string, state *AppState, paths AppPaths) (onElevate func()
 		state.SetOnStateChanged(func() {
 			updateDarwinTray(state)
 		})
+		go func() {
+			updateDarwinTray(state)
+		}()
 
 		cURL := C.CString(url)
 		defer C.free(unsafe.Pointer(cURL))

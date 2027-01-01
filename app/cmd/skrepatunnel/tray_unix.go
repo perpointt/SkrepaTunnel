@@ -9,10 +9,12 @@ import (
 	"time"
 )
 
-func AcquireSingleInstance(waitForRelease bool) (*os.File, bool) {
-	paths := ResolvePaths("")
-	_ = os.MkdirAll(paths.DataDir, 0o700)
-	lockPath := filepath.Join(paths.DataDir, "skrepatunnel.lock")
+func AcquireSingleInstance(dataDir string, waitForRelease bool) (*os.File, bool) {
+	if dataDir == "" {
+		dataDir = ResolvePaths("").DataDir
+	}
+	_ = os.MkdirAll(dataDir, 0o700)
+	lockPath := filepath.Join(dataDir, "skrepatunnel.lock")
 
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -33,7 +35,7 @@ func AcquireSingleInstance(waitForRelease bool) (*os.File, bool) {
 	}
 
 	_ = f.Close()
-	notifyExistingInstance()
+	notifyExistingInstance(dataDir)
 	return nil, false
 }
 

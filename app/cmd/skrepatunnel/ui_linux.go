@@ -32,9 +32,11 @@ var (
 	linuxState *AppState
 )
 
-func notifyExistingInstance() {
-	paths := ResolvePaths("")
-	raw, err := os.ReadFile(filepath.Join(paths.DataDir, "skrepatunnel.pid"))
+func notifyExistingInstance(dataDir string) {
+	if dataDir == "" {
+		dataDir = ResolvePaths("").DataDir
+	}
+	raw, err := os.ReadFile(filepath.Join(dataDir, "skrepatunnel.pid"))
 	if err != nil {
 		return
 	}
@@ -130,6 +132,8 @@ func updateLinuxTray(state *AppState) {
 func resolveLinuxIconPath(paths AppPaths) string {
 	candidates := []string{
 		"/usr/share/icons/hicolor/256x256/apps/skrepatunnel.png",
+		filepath.Join(paths.BundledDir(), "skrepatunnel.png"),
+		filepath.Join(paths.ExeDir, "skrepatunnel.png"),
 		filepath.Join(paths.BundledDir(), "icon.png"),
 		filepath.Join(paths.ExeDir, "icon.png"),
 	}
@@ -188,6 +192,9 @@ func RunDesktopUI(url string, state *AppState, paths AppPaths) (onElevate func()
 		state.SetOnStateChanged(func() {
 			updateLinuxTray(state)
 		})
+		go func() {
+			updateLinuxTray(state)
+		}()
 
 		cURL := C.CString(url)
 		defer C.free(unsafe.Pointer(cURL))

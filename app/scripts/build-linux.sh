@@ -97,7 +97,7 @@ cp -L "$SINGBOX_SRC" "$DEB_ROOT/usr/lib/skrepatunnel/bin/sing-box"
 chmod 755 "$DEB_ROOT/usr/lib/skrepatunnel/bin/sing-box"
 
 cp "$BUILD_OUT/vpn-rules.json" "$DEB_ROOT/usr/lib/skrepatunnel/defaults/vpn-rules.json"
-cp "$APP_DIR/assets/icons/icon_256.png" "$DEB_ROOT/usr/lib/skrepatunnel/icon.png"
+cp "$APP_DIR/assets/icons/icon_256.png" "$DEB_ROOT/usr/lib/skrepatunnel/skrepatunnel.png"
 
 for script in skrepa-ctl install-system.sh uninstall-system.sh; do
   cp "$PROJECT_ROOT/client-linux/$script" "$DEB_ROOT/usr/lib/skrepatunnel/scripts/$script"

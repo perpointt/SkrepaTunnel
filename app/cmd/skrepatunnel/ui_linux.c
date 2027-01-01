@@ -3,6 +3,7 @@
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 #include <libayatana-appindicator/app-indicator.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -225,9 +226,15 @@ char* skrepa_linux_pick_app(void) {
 }
 
 void skrepa_linux_run(const char *url, const char *icon_path) {
+    // Prevent blank screen / GBM buffer crash on Wayland + NVIDIA and virtual GPUs with WebKit2GTK 4.1
+    setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
+
     int argc = 0;
     char **argv = NULL;
-    gtk_init(&argc, &argv);
+    if (!gtk_init_check(&argc, &argv)) {
+        fprintf(stderr, "ERROR: cannot open GTK display (check DISPLAY / WAYLAND_DISPLAY)\n");
+        return;
+    }
 
     GtkSettings *settings = gtk_settings_get_default();
     if (settings) {

@@ -4,7 +4,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -13,6 +15,10 @@ func installDownloadedUpdate(pkgPath string, _ AppPaths) (string, error) {
 	if !strings.HasSuffix(strings.ToLower(pkgPath), ".deb") {
 		return fmt.Sprintf("Обновление скачано в %s", pkgPath), nil
 	}
+
+	// Ensure _apt sandbox user can read the temporary directory and .deb file
+	_ = os.Chmod(filepath.Dir(pkgPath), 0o755)
+	_ = os.Chmod(pkgPath, 0o644)
 
 	pkexecPath, err := exec.LookPath("pkexec")
 	if err != nil {
@@ -32,7 +38,7 @@ func installDownloadedUpdate(pkgPath string, _ AppPaths) (string, error) {
 		}
 	}
 
-	_ = exec.Command("/bin/bash", "-c", "sleep 1 && nohup /usr/bin/skrepatunnel >/dev/null 2>&1 &").Start()
+	_ = exec.Command("/bin/bash", "-c", "sleep 1 && nohup /usr/bin/skrepatunnel --elevated-relaunch >/dev/null 2>&1 &").Start()
 	go func() {
 		time.Sleep(400 * time.Millisecond)
 		quitDesktopAppNow()
